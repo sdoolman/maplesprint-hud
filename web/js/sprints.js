@@ -541,10 +541,7 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
         <div class="ch-card-top">
           <div class="ch-card-lead">
             <span class="drag-handle" title="Drag to Library to remove">${iconSvg("grip", 14)}</span>
-            <div class="ch-card-titles">
-              <span class="ch-cat">${categoryIconSvg(ch.category, 12)}<span>${escapeHtml(ch.category)}</span></span>
-              <h3>${ch.completed ? iconSvg("check", 14, "done-icon") : ""}<span>${escapeHtml(ch.title)}</span></h3>
-            </div>
+            <span class="ch-cat">${categoryIconSvg(ch.category, 13)}<span>${escapeHtml(ch.category)}</span></span>
           </div>
           <div class="ch-actions">
             <span class="num ch-pct">${Math.round(pct)}%</span>
@@ -552,6 +549,7 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
             <button class="pill wake icon-only" type="button" data-unpin-challenge="${escapeHtml(ch.id)}" aria-label="Remove challenge" title="Remove from active board">${iconSvg("x", 13)}</button>
           </div>
         </div>
+        <h3>${ch.completed ? iconSvg("check", 14, "done-icon") : ""}<span>${escapeHtml(ch.title)}</span></h3>
         <div class="progress-track"><div class="progress-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
         <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${ch.completed ? "Completed" : "Active"}</span></div>
       </article>`;

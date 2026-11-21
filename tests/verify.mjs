@@ -164,6 +164,7 @@ test("layout CSS guards and full-width responsive layout", () => {
   assert.match(css, /\.wrap\s*\{[^}]*max-width:\s*1360px/);
   assert.match(css, /\.hud-layout\s*\{/);
   assert.match(css, /\.hidden\s*\{\s*display:\s*none;\s*\}/);
+  assert.ok(css.lastIndexOf(".hidden") > css.indexOf(".tab-view"), ".hidden must come after .tab-view in CSS cascade");
   assert.match(css, /color-scheme:\s*dark;/);
   assert.match(css, /input\[type="number"\]/, "Numerical inputs (including Map Log min-time) must be styled consistently");
 });

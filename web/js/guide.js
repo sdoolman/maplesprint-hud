@@ -22,8 +22,8 @@ export const GUIDE_CONFIG = Object.freeze({
   efficiencyBestHpPerExp: 6,
   efficiencyExponent: 1.35,
   maxEfficiencyPts: 35,
-  targetDensityMobsPerMPx: 45,
-  fallbackDensitySpawns: 45,
+  targetDensityMobsPerMPx: 28,
+  fallbackDensitySpawns: 40,
   maxDensityPts: 30,
   clericWeakPts: 15,
   clericResistPts: -15,
@@ -82,8 +82,8 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   const hasSpatial = typeof mapEntry.spatialDensity === "number" && mapEntry.spatialDensity > 0;
   const effectiveMobs = mapEntry.effectiveMobs || mapEntry.totalSpawns || 0;
   const density = hasSpatial
-    ? Math.min(cfg.maxDensityPts, Math.round((mapEntry.spatialDensity / cfg.targetDensityMobsPerMPx) * cfg.maxDensityPts))
-    : Math.min(cfg.maxDensityPts, Math.round((effectiveMobs / cfg.fallbackDensitySpawns) * cfg.maxDensityPts));
+    ? Math.min(cfg.maxDensityPts, Math.round(Math.sqrt(mapEntry.spatialDensity / cfg.targetDensityMobsPerMPx) * cfg.maxDensityPts))
+    : Math.min(cfg.maxDensityPts, Math.round(Math.sqrt(effectiveMobs / cfg.fallbackDensitySpawns) * cfg.maxDensityPts));
 
   let classBonus = 0;
   /** @type {Array<{ label: string, tone: "pos" | "info" | "gold" | "warn" | "neutral" }>} */

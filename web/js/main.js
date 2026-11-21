@@ -196,7 +196,7 @@ const sprintStore = new SprintStore({
 
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121e", import.meta.url).href);
+const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121f", import.meta.url).href);
 
 /** @type {import("./types.js").CatalogData} */
 const db = {
