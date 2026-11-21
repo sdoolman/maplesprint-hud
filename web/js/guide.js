@@ -16,13 +16,14 @@ export const GUIDE_CONFIG = Object.freeze({
   minSplitXphMs: 3000,
   msPerHour: 3_600_000,
   idealLevelOffset: 0,
-  idealLevelGrace: 1,
+  idealLevelGrace: 0.5,
   maxLevelFitPts: 35,
   levelFitStepPenalty: 7,
   efficiencyBestHpPerExp: 6,
+  efficiencyExponent: 1.35,
   maxEfficiencyPts: 35,
-  targetDensityMobsPerMPx: 18,
-  fallbackDensitySpawns: 35,
+  targetDensityMobsPerMPx: 45,
+  fallbackDensitySpawns: 45,
   maxDensityPts: 30,
   clericWeakPts: 15,
   clericResistPts: -15,
@@ -63,7 +64,7 @@ export function recordedRateForMap(splits, mapId) {
 export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   const lvDiff = mapEntry.avgLevel - charLv;
   const distFromIdeal = Math.max(0, Math.abs(lvDiff - cfg.idealLevelOffset) - cfg.idealLevelGrace);
-  const levelFit = Math.max(0, cfg.maxLevelFitPts - distFromIdeal * cfg.levelFitStepPenalty);
+  const levelFit = Math.max(0, Math.round(cfg.maxLevelFitPts - distFromIdeal * cfg.levelFitStepPenalty));
 
   const avgHpPerExp =
     typeof mapEntry.avgHpPerExp === "number" && mapEntry.avgHpPerExp > 0
@@ -73,7 +74,9 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
       : 30;
   const efficiency = Math.min(
     cfg.maxEfficiencyPts,
-    Math.round(cfg.maxEfficiencyPts * (cfg.efficiencyBestHpPerExp / Math.max(0.1, avgHpPerExp)))
+    Math.round(
+      cfg.maxEfficiencyPts * Math.pow(cfg.efficiencyBestHpPerExp / Math.max(0.1, avgHpPerExp), cfg.efficiencyExponent)
+    )
   );
 
   const hasSpatial = typeof mapEntry.spatialDensity === "number" && mapEntry.spatialDensity > 0;

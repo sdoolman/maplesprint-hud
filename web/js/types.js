@@ -119,8 +119,8 @@
  * @property {number} sessionExp
  * @property {number} lastExp
  * @property {number} totalExp
- * @property {number} level
- * @property {number} job
+ * @property {number | null} level
+ * @property {number | null} job
  * @property {number} kills
  * @property {Record<number, MobKillTally>} killsByMob
  * @property {number | null} lastMobId
@@ -259,8 +259,8 @@
 
 /**
  * @typedef {object} SprintEstimate
- * @property {number} estMins
- * @property {"Relaxed" | "Balanced" | "Ambitious"} difficulty
+ * @property {number | null} estMins
+ * @property {"Relaxed" | "Balanced" | "Ambitious" | "Unestimated"} difficulty
  * @property {boolean} suggestSplit
  * @property {string | null} splitHint
  * @property {string} rateSource
@@ -337,7 +337,7 @@
  * @typedef {object} PipSnapshot
  * @property {number} xphVal
  * @property {number} rolling5m
- * @property {number} level
+ * @property {number | null} level
  * @property {number} pct
  * @property {string} etaText
  * @property {boolean} isGrinding

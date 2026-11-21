@@ -111,7 +111,7 @@ export class PipOverlay {
   update({ xphVal, rolling5m, level, pct, etaText, isGrinding, mapName }) {
     if (!this.win || this.win.closed) return;
     if (this.els.xph) this.els.xph.textContent = `${formatCompact(xphVal)}/h (5m: ${formatCompact(rolling5m)})`;
-    if (this.els.pct) this.els.pct.textContent = `Lv.${level} · ${pct.toFixed(2)}%`;
+    if (this.els.pct) this.els.pct.textContent = `${level !== null ? `Lv.${level}` : "Lv. N/A"} · ${pct.toFixed(2)}%`;
     if (this.els.eta) this.els.eta.textContent = etaText;
     if (this.els.state) {
       this.els.state.textContent = isGrinding ? "ACTIVE" : "PAUSED";

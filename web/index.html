@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261121c" />
+  <link rel="stylesheet" href="css/style.css?v=20261121d" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -41,8 +41,8 @@
           <section class="card level-card">
             <div class="level-header">
               <div class="level-identity">
-                <span class="level-badge">Lv. <input id="manualLevelInput" type="number" min="1" max="100" value="1" title="Character Level (auto-updates from packet stream or set manually)" /></span>
-                <select id="charJob" class="job-badge" aria-label="Character Job" title="Character Job (auto-updates from packet stream or set manually)"></select>
+                <span id="charLevelBadge" class="level-badge" title="Auto-detected from live game stream">Lv. N/A</span>
+                <span id="charJobBadge" class="job-badge" title="Auto-detected from live game stream">N/A</span>
               </div>
               <div class="level-eta">
                 <span id="levelExpDetail" class="level-exp-detail">— / — EXP</span>
@@ -153,7 +153,6 @@
             <h2>Plan a Target Sprint</h2>
             <p class="muted">Define a measurable objective — progress updates automatically from live telemetry with zero manual entry.</p>
           </div>
-          <button id="quickSprintBtn" class="plan-sprint-btn" type="button">⚡ Quick Sprint (+5% EXP)</button>
         </div>
 
         <div id="sprintMapContext" class="context-banner hidden"></div>
@@ -236,6 +235,7 @@
           <div class="top-actions">
             <span id="weeklySprintsTag" class="mini-tag">0 sprints this week</span>
             <button id="rerollAllChallengesBtn" class="pill wake" type="button">↻ Reroll Board</button>
+            <button id="clearChallengesBtn" class="pill wake" type="button" title="Remove all active challenges from the board">✕ Clear Board</button>
           </div>
         </div>
         <div id="challengesActiveList" class="ch-grid"></div>
@@ -328,13 +328,8 @@
         </div>
         <div class="splits-filters">
           <label class="filter-field">
-            <span class="label">MIN TIME</span>
-            <select id="splitMinTime">
-              <option value="0">All visits</option>
-              <option value="10">≥ 10 sec</option>
-              <option value="60">≥ 1 min</option>
-              <option value="300">≥ 5 min</option>
-            </select>
+            <span class="label">MIN TIME (SEC)</span>
+            <input id="splitMinTime" type="number" min="0" step="5" value="0" placeholder="0" />
           </label>
           <label class="filter-field">
             <span class="label">SORT BY</span>
@@ -432,6 +427,6 @@
       </section>
     </div>
   </main>
-  <script type="module" src="js/main.js?v=20261121c"></script>
+  <script type="module" src="js/main.js?v=20261121d"></script>
 </body>
 </html>

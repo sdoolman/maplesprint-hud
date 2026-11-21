@@ -218,6 +218,7 @@ h2 { font-size: 1rem; font-weight: 700; }
 .context-banner { background: rgba(255, 148, 41, 0.12); border: 1px solid rgba(255, 148, 41, 0.4); border-radius: 8px; padding: 8px 12px; font-size: 0.82rem; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .templates-section { display: flex; flex-direction: column; gap: 6px; }
 .templates-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.templates-row .pill.active { background: rgba(255, 148, 41, 0.22); border-color: var(--accent); color: #fff7ed; font-weight: 800; box-shadow: 0 0 0 1px rgba(255, 148, 41, 0.45); }
 .session-form-grid,
 .session-mix-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
 @media (min-width: 680px) { .session-form-grid { grid-template-columns: repeat(3, 1fr); } .session-mix-grid { grid-template-columns: repeat(3, 1fr); } }

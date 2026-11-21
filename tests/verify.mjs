@@ -127,7 +127,7 @@ test("OSMS elements schema, transparent 0-100 suitability rating, escaping, and 
   const baseScore = scoreMap(guide[0], 23, "all");
   assert.ok(clericScore.score > baseScore.score && clericScore.score <= 100);
   assert.ok(mageScore.score > baseScore.score && mageScore.score <= 100);
-  assert.equal(clericScore.parts.distFromIdeal, 0);
+  assert.equal(clericScore.parts.distFromIdeal, 0.5);
 
   const outOfRange = scoreMap(guide[0], 10, "all");
   assert.ok(outOfRange.parts.distFromIdeal > 0 && outOfRange.parts.levelFit < baseScore.parts.levelFit);
@@ -327,10 +327,14 @@ test("mob_kill and map-wide mob_damage do not pollute kills, lastMobId, feed, or
   assert.ok(!body.includes("kills +="), "mob_kill must not increment kills directly");
   assert.ok(!sessionModelJs.includes('"mob_damage"') && !mainJs.includes("mob_damage("), "map-wide mob_damage must not be handled in Live Events feed");
   assert.ok(!sessionModelJs.includes('"attack_hit"') && !mainJs.includes("attack_hit("), "unattributed attack_hit must not be handled in Live Events feed");
-  assert.match(html, /<select id="charJob"/, "charJob must be an editable select element");
+  assert.match(html, /id="charLevelBadge"[^>]*>Lv\. N\/A</, "Live HUD level badge must be read-only N/A until detected");
+  assert.match(html, /id="charJobBadge"[^>]*>N\/A</, "Live HUD job badge must be read-only N/A until detected");
+  assert.ok(!html.includes('id="manualLevelInput"') && !html.includes('id="charJob"'), "Live HUD character level/job must not be editable");
+  assert.ok(!html.includes('id="quickSprintBtn"'), "Quick Sprint button must be removed");
+  assert.match(html, /id="clearChallengesBtn"/, "Challenges tab must include Clear Board button");
+  assert.match(html, /<input id="splitMinTime" type="number"/, "Map Log min-time filter must be an open numerical input");
   assert.match(mainJs, /Live stream active/, "mapLine must update when raw chunks are flowing prior to SetField");
   assert.match(sessionModelJs, /ev\.mob_id/, "exp_gain must consume decoder-attributed mob_id directly");
-  assert.match(mainJs, /eligibleJobsForLevel/, "job dropdown must filter options by character level");
 });
 
 test("job selector enforces Classic World advancement level gates (1st Lv8/10, 2nd Lv30, 3rd Lv70, 4th Lv120)", () => {
@@ -474,9 +478,17 @@ test("Phase 1 Target Sessions: expForPercentDelta, estimator split hint, and all
   const crossExp = expForPercentDelta(10, cur95, 10);
   assert.ok(crossExp > lv10Req - cur95 && crossExp <= (lv10Req - cur95) + Math.ceil(lv11Req * 0.06));
 
+  // Uncalibrated non-time sprint returns null estimate instead of fake numbers
+  const expSprint = createTargetSprint({ type: "exp_pct", value: 5, level: 25 });
+  const uncal = estimateSession(expSprint, {});
+  assert.equal(uncal.estMins, null);
+  assert.equal(uncal.difficulty, "Unestimated");
+  const cal = estimateSession(expSprint, { xph: 50_000 });
+  assert.ok(cal.estMins !== null && cal.estMins > 0);
+
   // Long session estimator suggests splitting > 60m
   const longTimeSprint = createTargetSprint({ type: "time", value: 90, level: 25 });
-  const longEst = estimateSession(longTimeSprint, { xph: 100_000 });
+  const longEst = estimateSession(longTimeSprint, {});
   assert.equal(longEst.estMins, 90);
   assert.equal(longEst.suggestSplit, true);
   assert.ok(longEst.splitHint && longEst.splitHint.includes("splitting"));
@@ -572,6 +584,9 @@ function createMemoryStorage() {
 test("SessionModel (MVC Model): telemetry ingestion, self/party damage, loot NPC value, rolling XPH, and softReset", () => {
   const storage = createMemoryStorage();
   const model = new SessionModel({ storage });
+  assert.equal(model.state.level, null, "Unseen character level must default to null (N/A)");
+  assert.equal(model.state.job, null, "Unseen character job must default to null (N/A)");
+  assert.equal(model.computeLevelProgress(0).pctLabel, "N/A");
   const catalog = {
     maps: { 10003090: { name: "The Swamp of Despair I", street: "Warning Street" } },
     mobs: { 29: { name: "Ligator", level: 32, exp: 60, hp: 1200, undead: false } },
@@ -698,4 +713,10 @@ test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekl
   reloaded.resetForNewSprint();
   assert.equal(reloaded.activeSprint, null);
   assert.equal(reloaded.getWeeklySprintCount(120_000), 1);
+
+  // clearBoard empties active challenges and persists empty board across reloads
+  reloaded.clearBoard();
+  assert.equal(reloaded.activeChallenges.length, 0);
+  const afterClear = new SprintStore({ storage, initialLevel: 25 });
+  assert.equal(afterClear.activeChallenges.length, 0, "Cleared board must stay empty after reload");
 });

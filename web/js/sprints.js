@@ -175,38 +175,54 @@ export function createTargetSprint(opts) {
 
 /**
  * Estimates completion duration and difficulty for a planned target sprint.
+ * Uses only exact time goals or real measured rates — never fabricates estimates when uncalibrated.
  * @param {import("./types.js").TargetSprint} sprint
  * @param {import("./types.js").MeasuredRates} [rates]
  * @returns {import("./types.js").SprintEstimate}
  */
 export function estimateSession(sprint, rates = {}) {
-  const xph = rates.xph && rates.xph > 0 ? rates.xph : SPRINT_CONFIG.defaultXphFallback;
-  const kpm = rates.kpm && rates.kpm > 0 ? rates.kpm : SPRINT_CONFIG.defaultKpmFallback;
-  const mph = rates.mph && rates.mph > 0 ? rates.mph : SPRINT_CONFIG.defaultMphFallback;
-  const dpm = rates.dpm && rates.dpm > 0 ? rates.dpm : SPRINT_CONFIG.defaultDpmFallback;
-  const hasMeasured = Boolean(
-    (rates.xph && rates.xph > 0) ||
-      (rates.kpm && rates.kpm > 0) ||
-      (rates.mph && rates.mph > 0) ||
-      (rates.dpm && rates.dpm > 0)
-  );
-
+  /** @type {Array<number | null>} */
   const minsPerGoal = sprint.goals.map((g) => {
-    if (g.type === "exp_pct") return ((g.targetExp || 0) / xph) * 60;
     if (g.type === "time") return (g.targetMs || 0) / SPRINT_CONFIG.msPerMin;
-    if (g.type === "kills") return (g.targetKills || 0) / kpm;
-    if (g.type === "mesos") return ((g.targetMesos || 0) / mph) * 60;
-    return (g.targetDrops || 0) / dpm;
+    if (g.type === "exp_pct") return rates.xph && rates.xph > 0 ? ((g.targetExp || 0) / rates.xph) * 60 : null;
+    if (g.type === "kills") return rates.kpm && rates.kpm > 0 ? (g.targetKills || 0) / rates.kpm : null;
+    if (g.type === "mesos") return rates.mph && rates.mph > 0 ? ((g.targetMesos || 0) / rates.mph) * 60 : null;
+    return rates.dpm && rates.dpm > 0 ? (g.targetDrops || 0) / rates.dpm : null;
   });
 
-  const estMins =
+  const validMins = /** @type {number[]} */ (minsPerGoal.filter((m) => typeof m === "number" && Number.isFinite(m)));
+  const allTimeOnly = sprint.goals.every((g) => g.type === "time");
+
+  // For "all" compound or single goal, every goal must have a known rate; for "any", at least one is enough.
+  const canEstimate =
     sprint.goals.length > 1 && sprint.compound === "any"
-      ? Math.min(...minsPerGoal)
-      : Math.max(...minsPerGoal);
+      ? validMins.length > 0
+      : validMins.length === sprint.goals.length;
+
+  if (!canEstimate) {
+    return {
+      estMins: null,
+      difficulty: "Unestimated",
+      suggestSplit: false,
+      splitHint: null,
+      rateSource: "No measured rate yet — grind 15s (or select a logged map from Best Maps) to calibrate",
+    };
+  }
+
+  const estMins =
+    sprint.goals.length > 1 && sprint.compound === "any" ? Math.min(...validMins) : Math.max(...validMins);
   const roundedMins = Math.max(1, Math.round(estMins));
   /** @type {"Relaxed" | "Balanced" | "Ambitious"} */
   const difficulty = roundedMins <= 20 ? "Relaxed" : roundedMins <= 45 ? "Balanced" : "Ambitious";
   const suggestSplit = roundedMins > SPRINT_CONFIG.longSessionMins;
+
+  /** @type {string[]} */
+  const rateParts = [];
+  if (rates.xph && rates.xph > 0) rateParts.push(`${formatCompact(Math.round(rates.xph))} EXP/h`);
+  if (rates.kpm && rates.kpm > 0) rateParts.push(`${rates.kpm.toFixed(1)} kills/m`);
+  if (rates.mph && rates.mph > 0) rateParts.push(`${formatCompact(Math.round(rates.mph))} mesos/h`);
+  if (rates.dpm && rates.dpm > 0) rateParts.push(`${rates.dpm.toFixed(1)} drops/m`);
+
   return {
     estMins: roundedMins,
     difficulty,
@@ -214,7 +230,11 @@ export function estimateSession(sprint, rates = {}) {
     splitHint: suggestSplit
       ? `Long session (~${roundedMins}m) — consider splitting into two ~${Math.round(roundedMins / 2)}m sprints.`
       : null,
-    rateSource: hasMeasured ? "Measured pace" : "Default estimate (grind to calibrate)",
+    rateSource: allTimeOnly
+      ? "Exact active time target"
+      : rateParts.length > 0
+      ? `Calibrated from measured pace (${rateParts.slice(0, 2).join(" · ")})`
+      : "Calibrated from measured pace",
   };
 }
 
@@ -505,10 +525,13 @@ export function renderHudChallengesHtml(challenges) {
  */
 export function renderChallengesTabHtml(active, library, categoryFilter = "All") {
   const activeIds = new Set(active.map((c) => c.id));
-  const activeHtml = active
-    .map((ch) => {
-      const pct = challengeProgressPct(ch);
-      return `<article class="ch-card ${ch.completed ? "done" : ""}">
+  const activeHtml =
+    active.length === 0
+      ? `<div class="muted small">Board is empty — pin up to 3 challenges from the library below or click Reroll Board.</div>`
+      : active
+          .map((ch) => {
+            const pct = challengeProgressPct(ch);
+            return `<article class="ch-card ${ch.completed ? "done" : ""}">
         <div class="ch-card-top">
           <div>
             <span class="ch-cat">${escapeHtml(ch.category)}</span>
@@ -522,8 +545,8 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
         <div class="progress-track"><div class="progress-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
         <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${ch.completed ? "Completed" : "In Progress"}</span></div>
       </article>`;
-    })
-    .join("");
+          })
+          .join("");
 
   const filteredLib = library.filter((c) => categoryFilter === "All" || c.category === categoryFilter);
   const libHtml = filteredLib
@@ -572,10 +595,9 @@ export class SprintStore {
 
     const savedCh = loadJson(this.storage, this.keys.challenges, /** @type {import("./types.js").ActiveChallenge[] | null} */ (null));
     /** @type {import("./types.js").ActiveChallenge[]} */
-    this.activeChallenges =
-      Array.isArray(savedCh) && savedCh.length > 0
-        ? savedCh.slice(0, SPRINT_CONFIG.maxActiveChallenges)
-        : createDefaultChallenges(opts.initialLevel ?? 25);
+    this.activeChallenges = Array.isArray(savedCh)
+      ? savedCh.slice(0, SPRINT_CONFIG.maxActiveChallenges)
+      : createDefaultChallenges(opts.initialLevel ?? 25);
 
     /** @type {import("./types.js").PlannedMapContext | null} */
     this.plannedMapContext = null;
@@ -616,6 +638,11 @@ export class SprintStore {
         ch.secondaryProgress = 0;
       }
     }
+    saveJson(this.storage, this.keys.challenges, this.activeChallenges);
+  }
+
+  clearBoard() {
+    this.activeChallenges = [];
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 

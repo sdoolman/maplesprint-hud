@@ -7,7 +7,6 @@ import {
   JOB_NAMES,
   MAX_CLASSIC_LEVEL,
   base64ToBytes,
-  eligibleJobsForLevel,
   formatCompact,
   formatDuration,
   requireEl,
@@ -15,7 +14,7 @@ import {
 import { fetchCatalog } from "./catalog.js";
 import { ENDPOINT_CONFIG, EndpointClient, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "./endpoint.js";
 import { FeedView, ToastView } from "./feed-view.js";
-import { renderGuideHtml, renderSplitsHtml } from "./guide.js";
+import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.js";
 import { PipOverlay } from "./pip.js";
 import { SessionModel } from "./session-model.js";
 import {
@@ -101,7 +100,6 @@ const hudManageChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("hudM
 const hudChallengesList = requireEl("hudChallengesList");
 const feedFiltersEl = requireEl("feedFilters");
 
-const quickSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("quickSprintBtn"));
 const sprintMapContextEl = requireEl("sprintMapContext");
 const sprintTemplatesRow = requireEl("sprintTemplatesRow");
 const sprintTypeSelect = /** @type {HTMLSelectElement} */ (requireEl("sprintTypeSelect"));
@@ -119,12 +117,13 @@ const startSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("startSprintB
 
 const weeklySprintsTag = requireEl("weeklySprintsTag");
 const rerollAllChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("rerollAllChallengesBtn"));
+const clearChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("clearChallengesBtn"));
 const challengesActiveList = requireEl("challengesActiveList");
 const challengeCategoryFilter = /** @type {HTMLSelectElement} */ (requireEl("challengeCategoryFilter"));
 const challengesLibraryList = requireEl("challengesLibraryList");
 
-const manualLevelInput = /** @type {HTMLInputElement} */ (requireEl("manualLevelInput"));
-const charJobEl = /** @type {HTMLSelectElement} */ (requireEl("charJob"));
+const charLevelBadge = requireEl("charLevelBadge");
+const charJobBadge = requireEl("charJobBadge");
 const levelExpDetailEl = requireEl("levelExpDetail");
 const levelPctEl = requireEl("levelPct");
 const ttlEl = requireEl("ttl");
@@ -157,7 +156,7 @@ const guideSortSelect = /** @type {HTMLSelectElement} */ (requireEl("guideSort")
 const guideSearchInput = /** @type {HTMLInputElement} */ (requireEl("guideSearch"));
 const guideListEl = requireEl("guideList");
 
-const splitMinTimeSelect = /** @type {HTMLSelectElement} */ (requireEl("splitMinTime"));
+const splitMinTimeInput = /** @type {HTMLInputElement} */ (requireEl("splitMinTime"));
 const splitSortSelect = /** @type {HTMLSelectElement} */ (requireEl("splitSort"));
 const splitSearchInput = /** @type {HTMLInputElement} */ (requireEl("splitSearch"));
 const splitOnlyKillsCheck = /** @type {HTMLInputElement} */ (requireEl("splitOnlyKills"));
@@ -188,12 +187,12 @@ const sprintStore = new SprintStore({
     challenges: STORAGE_KEYS.challenges,
     sprintHistory: STORAGE_KEYS.sprintHistory,
   },
-  initialLevel: state.level,
+  initialLevel: state.level ?? HUD_CONFIG.defaultGuideLevel,
 });
 
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121c", import.meta.url).href);
+const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121d", import.meta.url).href);
 
 /** @type {import("./types.js").CatalogData} */
 const db = {
@@ -204,9 +203,10 @@ const db = {
   guideMaps: [],
 };
 
-// --- Character Level & Job Controls ---
-/** @param {number} jobId */
+// --- Character Level & Job Read-Only Badges ---
+/** @param {number | null} jobId */
 function guideFilterForJob(jobId) {
+  if (jobId == null) return "all";
   const id = Number(jobId) || 0;
   if (id >= 230 && id <= 232) return "cleric";
   if (id >= 210 && id <= 212) return "magician_fp";
@@ -217,48 +217,32 @@ function guideFilterForJob(jobId) {
   return "all";
 }
 
-/** @param {number} [level] */
-function populateJobSelect(level = state.level) {
-  charJobEl.replaceChildren();
-  for (const [id, name] of eligibleJobsForLevel(level)) {
-    const opt = document.createElement("option");
-    opt.value = id;
-    opt.textContent = name;
-    charJobEl.append(opt);
+function renderCharacterIdentity() {
+  charLevelBadge.textContent = state.level !== null ? `Lv. ${state.level}` : "Lv. N/A";
+  if (state.job === null) {
+    charJobBadge.textContent = "N/A";
+  } else {
+    const names = /** @type {Record<number, string>} */ (JOB_NAMES);
+    charJobBadge.textContent = names[state.job] || `Job #${state.job}`;
   }
-}
-
-/** @param {number} jobId */
-function setJobSelectValue(jobId) {
-  const val = String(Number(jobId) || 0);
-  if (![...charJobEl.options].some((o) => o.value === val)) {
-    if (Number(val) in JOB_NAMES) return;
-    const opt = document.createElement("option");
-    opt.value = val;
-    opt.textContent = `Job #${val}`;
-    charJobEl.append(opt);
-  }
-  charJobEl.value = val;
 }
 
 /**
- * @param {number | null | undefined} level
- * @param {number | null | undefined} job
+ * @param {boolean} levelChanged
+ * @param {boolean} jobChanged
  */
-function syncCharacterProgressionUI(level, job) {
-  const { levelChanged } = sessionModel.setCharacterProgression(level, job);
-  if (levelChanged) {
-    manualLevelInput.value = String(state.level);
+function syncDetectedCharacterToGuide(levelChanged, jobChanged) {
+  if (levelChanged && state.level !== null) {
     guideLevelInput.value = String(state.level);
-    populateJobSelect(state.level);
   }
-  setJobSelectValue(state.job);
+  if (jobChanged && state.job !== null) {
+    guideJobSelect.value = guideFilterForJob(state.job);
+  }
+  renderCharacterIdentity();
 }
 
-populateJobSelect(state.level);
-setJobSelectValue(state.job);
-manualLevelInput.value = String(state.level);
-guideLevelInput.value = String(state.level > 1 ? state.level : HUD_CONFIG.defaultGuideLevel);
+renderCharacterIdentity();
+guideLevelInput.value = String(state.level ?? HUD_CONFIG.defaultGuideLevel);
 
 // --- Codec & Local Relay Endpoint ---
 const codecEngine = {
@@ -527,8 +511,12 @@ function getChallengeMobContext() {
   return {};
 }
 
+function getEffectiveGuideLevel() {
+  return state.level ?? (Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(guideLevelInput.value) || HUD_CONFIG.defaultGuideLevel)));
+}
+
 function renderChallenges() {
-  const lib = buildChallengeLibrary(state.level, getChallengeMobContext());
+  const lib = buildChallengeLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
   const weeklyCount = sprintStore.getWeeklySprintCount();
   weeklySprintsTag.textContent = `${weeklyCount} sprint${weeklyCount === 1 ? "" : "s"} this week`;
   hudChallengesList.innerHTML = renderHudChallengesHtml(sprintStore.activeChallenges);
@@ -615,7 +603,7 @@ function render() {
   renderCombatAndVitals(activeSec);
   renderInventory(activeSec);
 
-  setJobSelectValue(state.job);
+  renderCharacterIdentity();
   const prog = sessionModel.computeLevelProgress(rolling5m > 0 ? rolling5m : xphVal);
   levelExpDetailEl.textContent = prog.expDetail;
   levelPctEl.textContent = prog.pctLabel;
@@ -665,12 +653,9 @@ function render() {
 /** @param {import("./types.js").TelemetryEvent} ev */
 function handleEvent(ev) {
   const res = sessionModel.applyEvent(ev, db);
-  if (res.levelChanged) {
-    manualLevelInput.value = String(state.level);
-    guideLevelInput.value = String(state.level);
-    populateJobSelect(state.level);
+  if (res.levelChanged || res.jobChanged) {
+    syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
   }
-  if (res.levelChanged || res.jobChanged) setJobSelectValue(state.job);
   if (res.mpDeltaText) mpSubEl.textContent = res.mpDeltaText;
   for (const item of res.feed) feedView.add(item.text, item.category, Boolean(item.major));
   if (res.splitUpdated && !viewHistory.classList.contains("hidden")) renderSplitsTable();
@@ -696,12 +681,7 @@ function handleServerMessage(rawJson) {
   }
   if (msg.type === "init" && msg.data) {
     const res = sessionModel.applyInit(msg.data);
-    if (res.levelChanged) {
-      manualLevelInput.value = String(state.level);
-      guideLevelInput.value = String(state.level);
-      populateJobSelect(state.level);
-    }
-    setJobSelectValue(state.job);
+    syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
     if (res.splitsMerged) renderSplitsTable();
     render();
   } else if (msg.type === "events") {
@@ -733,7 +713,7 @@ function renderGuide() {
 function renderSplitsTable(liveActiveMs = null) {
   splitsTableBody.innerHTML = renderSplitsHtml(state.mapSplits, db.maps, {
     mobsDb: db.mobs,
-    minTimeSec: Number(splitMinTimeSelect.value) || 0,
+    minTimeSec: Math.max(0, Number(splitMinTimeInput.value) || 0),
     onlyKills: splitOnlyKillsCheck.checked,
     query: splitSearchInput.value,
     sortBy: splitSortSelect.value,
@@ -790,6 +770,17 @@ function populateSprintMobOptions() {
   }
 }
 
+/** @type {string | null} */
+let selectedTemplateId = SPRINT_TEMPLATES[0]?.id ?? null;
+
+function highlightSelectedTemplate() {
+  for (const btn of sprintTemplatesRow.querySelectorAll("[data-template-id]")) {
+    const active = selectedTemplateId !== null && btn.getAttribute("data-template-id") === selectedTemplateId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+}
+
 function buildSprintDraftFromForm() {
   const type = /** @type {import("./types.js").SprintGoalType} */ (sprintTypeSelect.value || "exp_pct");
   const value = Math.max(1, Number(sprintValueInput.value) || 1);
@@ -801,7 +792,7 @@ function buildSprintDraftFromForm() {
   return createTargetSprint({
     type,
     value,
-    level: state.level,
+    level: getEffectiveGuideLevel(),
     totalExp: state.totalExp,
     pace: /** @type {import("./types.js").SprintPace} */ (sprintPaceSelect.value || "balanced"),
     compound: /** @type {import("./types.js").SprintCompoundRule} */ (sprintCompoundMode.value || "any"),
@@ -814,6 +805,17 @@ function buildSprintDraftFromForm() {
   });
 }
 
+function resolveEstimateRates() {
+  const live = sessionModel.computeMeasuredRates();
+  if (live.xph || live.kpm || live.mph || live.dpm) return live;
+  const targetMapId = sprintStore.plannedMapContext?.mapId ?? state.mapId ?? null;
+  if (targetMapId != null) {
+    const mapXph = recordedRateForMap(state.mapSplits, targetMapId);
+    if (mapXph > 0) return { xph: mapXph };
+  }
+  return {};
+}
+
 function updateSprintCalculator() {
   const type = sprintTypeSelect.value || "exp_pct";
   sprintValueLabel.textContent = SPRINT_TYPE_LABELS[type] || "TARGET VALUE";
@@ -821,14 +823,21 @@ function updateSprintCalculator() {
   sprintMixRow.classList.toggle("hidden", type !== "mix");
 
   const draft = buildSprintDraftFromForm();
-  const est = estimateSession(draft, sessionModel.computeMeasuredRates());
+  const est = estimateSession(draft, resolveEstimateRates());
   sprintCalcEstimateEl.replaceChildren();
 
   const line1 = document.createElement("strong");
-  line1.textContent = `Est. ~${est.estMins} min · ${est.difficulty} (${draft.title})`;
+  line1.textContent =
+    est.estMins !== null
+      ? `Est. ~${est.estMins} min · ${est.difficulty} (${draft.title})`
+      : `Est. — · ${draft.title}`;
   const line2 = document.createElement("span");
   line2.className = "muted small";
-  line2.textContent = est.splitHint ? `${est.rateSource} — ${est.splitHint}` : est.rateSource;
+  const levelNote =
+    state.level === null && draft.goals.some((g) => g.type === "exp_pct")
+      ? ` (preview at Lv.${getEffectiveGuideLevel()} until detected in-game)`
+      : "";
+  line2.textContent = `${est.splitHint ? `${est.rateSource} — ${est.splitHint}` : est.rateSource}${levelNote}`;
   sprintCalcEstimateEl.append(line1, line2);
 }
 
@@ -843,6 +852,7 @@ function renderSessionsPlanner() {
       sprintTemplatesRow.append(btn);
     }
   }
+  highlightSelectedTemplate();
 
   const ctx = sprintStore.plannedMapContext;
   if (ctx) {
@@ -922,6 +932,7 @@ sprintTemplatesRow.addEventListener("click", (ev) => {
   if (!btn) return;
   const tpl = SPRINT_TEMPLATES.find((t) => t.id === btn.getAttribute("data-template-id"));
   if (!tpl) return;
+  selectedTemplateId = tpl.id;
   sprintTypeSelect.value = tpl.type;
   sprintValueInput.value = String(tpl.value);
   sprintPaceSelect.value = tpl.pace || "balanced";
@@ -930,6 +941,7 @@ sprintTemplatesRow.addEventListener("click", (ev) => {
     sprintSecondaryType.value = tpl.secondaryType || "exp_pct";
     sprintSecondaryValue.value = String(tpl.secondaryValue || 3);
   }
+  highlightSelectedTemplate();
   updateSprintCalculator();
 });
 
@@ -942,23 +954,14 @@ for (const ctrl of [
   sprintSecondaryType,
   sprintSecondaryValue,
 ]) {
-  ctrl.addEventListener("input", updateSprintCalculator);
-  ctrl.addEventListener("change", updateSprintCalculator);
+  const onManualEdit = () => {
+    selectedTemplateId = null;
+    highlightSelectedTemplate();
+    updateSprintCalculator();
+  };
+  ctrl.addEventListener("input", onManualEdit);
+  ctrl.addEventListener("change", onManualEdit);
 }
-
-quickSprintBtn.addEventListener("click", () => {
-  launchTargetSprint(
-    createTargetSprint({
-      type: "exp_pct",
-      value: 5,
-      level: state.level,
-      totalExp: state.totalExp,
-      mapId: sprintStore.plannedMapContext?.mapId ?? state.mapId ?? null,
-      mapName:
-        sprintStore.plannedMapContext?.name ?? (state.mapId != null ? db.maps[state.mapId]?.name || null : null),
-    })
-  );
-});
 
 startSprintBtn.addEventListener("click", () => {
   launchTargetSprint(buildSprintDraftFromForm());
@@ -981,7 +984,7 @@ challengesActiveList.addEventListener("click", (ev) => {
   if (!btn) return;
   const id = btn.getAttribute("data-reroll-challenge");
   if (!id) return;
-  sprintStore.rerollSlot(id, state.level, getChallengeMobContext());
+  sprintStore.rerollSlot(id, getEffectiveGuideLevel(), getChallengeMobContext());
   renderChallenges();
 });
 
@@ -991,45 +994,29 @@ challengesLibraryList.addEventListener("click", (ev) => {
   if (!btn) return;
   const id = btn.getAttribute("data-pin-challenge");
   if (!id) return;
-  sprintStore.pinChallenge(id, state.level, getChallengeMobContext());
+  sprintStore.pinChallenge(id, getEffectiveGuideLevel(), getChallengeMobContext());
   renderChallenges();
 });
 
 rerollAllChallengesBtn.addEventListener("click", () => {
-  sprintStore.rerollAll(state.level, getChallengeMobContext());
+  sprintStore.rerollAll(getEffectiveGuideLevel(), getChallengeMobContext());
+  renderChallenges();
+});
+
+clearChallengesBtn.addEventListener("click", () => {
+  sprintStore.clearBoard();
   renderChallenges();
 });
 
 challengeCategoryFilter.addEventListener("change", renderChallenges);
-
-manualLevelInput.addEventListener("change", () => {
-  const lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(manualLevelInput.value) || 1));
-  syncCharacterProgressionUI(lv, null);
-  render();
-});
-
-charJobEl.addEventListener("mousedown", () => {
-  const lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(manualLevelInput.value) || 1));
-  if (lv !== state.level) {
-    syncCharacterProgressionUI(lv, null);
-    render();
-  }
-});
-
-charJobEl.addEventListener("change", () => {
-  const jobId = Number(charJobEl.value) || 0;
-  syncCharacterProgressionUI(null, jobId);
-  guideJobSelect.value = guideFilterForJob(jobId);
-  render();
-  renderGuide();
-});
 
 guideLevelInput.addEventListener("input", renderGuide);
 guideJobSelect.addEventListener("change", renderGuide);
 guideSortSelect.addEventListener("change", renderGuide);
 guideSearchInput.addEventListener("input", renderGuide);
 
-splitMinTimeSelect.addEventListener("change", () => renderSplitsTable());
+splitMinTimeInput.addEventListener("input", () => renderSplitsTable());
+splitMinTimeInput.addEventListener("change", () => renderSplitsTable());
 splitSortSelect.addEventListener("change", () => renderSplitsTable());
 splitSearchInput.addEventListener("input", () => renderSplitsTable());
 splitOnlyKillsCheck.addEventListener("change", () => renderSplitsTable());

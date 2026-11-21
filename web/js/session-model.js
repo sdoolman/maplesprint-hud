@@ -58,7 +58,16 @@ export function saveJson(storage, key, value) {
  * @returns {import("./types.js").SessionState}
  */
 export function createSessionState(savedLevel, savedJob, savedSplits, defaultWgPort = SESSION_CONFIG.defaultWgPort) {
-  const level = Math.min(MAX_CLASSIC_LEVEL, Math.max(1, Number(savedLevel) || 1));
+  const parsedLevel = savedLevel != null && savedLevel !== "" ? Number(savedLevel) : NaN;
+  const level =
+    Number.isFinite(parsedLevel) && parsedLevel >= 1 && parsedLevel <= MAX_CLASSIC_LEVEL
+      ? Math.floor(parsedLevel)
+      : null;
+  const parsedJob = savedJob != null && savedJob !== "" ? Number(savedJob) : NaN;
+  const job =
+    level !== null && Number.isFinite(parsedJob) && parsedJob >= 0
+      ? normalizeJobForLevel(parsedJob, level)
+      : null;
   return {
     startTs: null,
     activeMs: 0,
@@ -67,7 +76,7 @@ export function createSessionState(savedLevel, savedJob, savedSplits, defaultWgP
     lastExp: 0,
     totalExp: 0,
     level,
-    job: normalizeJobForLevel(Number(savedJob) || 0, level),
+    job,
     kills: 0,
     killsByMob: {},
     lastMobId: null,
@@ -120,10 +129,8 @@ export class SessionModel {
     this.pendingKillTs = null;
 
     const savedSplits = loadJson(this.storage, this.keys.splits, /** @type {import("./types.js").MapSplit[]} */ ([]));
-    const savedLevel = this.storage ? this.storage.getItem(this.keys.level) : null;
-    const savedJob = this.storage ? this.storage.getItem(this.keys.job) : null;
     /** @type {import("./types.js").SessionState} */
-    this.state = createSessionState(savedLevel, savedJob, Array.isArray(savedSplits) ? savedSplits : [], this.defaultWgPort);
+    this.state = createSessionState(null, null, Array.isArray(savedSplits) ? savedSplits : [], this.defaultWgPort);
   }
 
   saveSplits() {
@@ -141,13 +148,12 @@ export class SessionModel {
     const prevJob = this.state.job;
     if (typeof level === "number" && level >= 1 && level <= MAX_CLASSIC_LEVEL) {
       this.state.level = Math.floor(level);
-      if (this.storage) this.storage.setItem(this.keys.level, String(this.state.level));
     }
-    const rawJob = typeof job === "number" ? job : this.state.job;
-    const validJob = normalizeJobForLevel(rawJob, this.state.level);
-    if (typeof job === "number" || validJob !== this.state.job) {
-      this.state.job = validJob;
-      if (this.storage) this.storage.setItem(this.keys.job, String(this.state.job));
+    if (this.state.level !== null) {
+      const rawJob = typeof job === "number" ? job : this.state.job;
+      if (rawJob !== null) {
+        this.state.job = normalizeJobForLevel(rawJob, this.state.level);
+      }
     }
     return {
       levelChanged: this.state.level !== prevLevel,
@@ -270,6 +276,9 @@ export class SessionModel {
    * @returns {import("./types.js").LevelProgress}
    */
   computeLevelProgress(rateForEta) {
+    if (this.state.level === null) {
+      return { pct: 0, pctLabel: "N/A", etaLabel: "ETA —", expDetail: "Waiting for character data..." };
+    }
     const reqExp = CLASSIC_EXP_TABLE[this.state.level] || 0;
     if (this.state.level >= MAX_CLASSIC_LEVEL || reqExp <= 0) {
       return { pct: 100, pctLabel: "MAX", etaLabel: "Lv. Cap", expDetail: "Max Level" };
