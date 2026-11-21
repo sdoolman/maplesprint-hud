@@ -23,6 +23,8 @@ export const SESSION_CONFIG = Object.freeze({
   minRollingSpanMs: 15_000,
   msPerHour: 3_600_000,
   defaultWgPort: 51820,
+  maxClassicTotalExp: 15_000_000_000,
+  maxSingleExpGain: 50_000_000,
 });
 
 export function loadJson<T>(storage: StorageLike | null, key: string, fallback: T): T {
@@ -494,8 +496,11 @@ export class SessionModel {
       }
 
       case "exp_gain": {
-        this.state.events++;
         const gain = Number(ev.gain) || 0;
+        if (!Number.isSafeInteger(gain) || Math.abs(gain) > SESSION_CONFIG.maxSingleExpGain) {
+          return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
+        }
+        this.state.events++;
         this.recordActiveTime(evTs);
         const mobId = typeof ev.mob_id === "number" ? ev.mob_id : this.consumePendingKill(evTs);
         if (gain > 0 && mobId !== null) {
@@ -514,7 +519,14 @@ export class SessionModel {
         }
         this.state.sessionExp += gain;
         this.state.lastExp = gain;
-        if (typeof ev.total_exp === "number") this.state.totalExp = ev.total_exp;
+        if (
+          typeof ev.total_exp === "number" &&
+          Number.isSafeInteger(ev.total_exp) &&
+          ev.total_exp >= 0 &&
+          ev.total_exp <= SESSION_CONFIG.maxClassicTotalExp
+        ) {
+          this.state.totalExp = ev.total_exp;
+        }
         if (gain > 0) {
           this.state.kills += 1;
           const mobKey = mobId ?? 0;
