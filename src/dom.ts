@@ -72,6 +72,15 @@ export interface HudElementMap {
   mesos: HTMLElement;
   npcValueTag: HTMLElement;
   mesoSub: HTMLElement;
+  suppliesUsed: HTMLElement;
+  supplySpendTag: HTMLElement;
+  supplySub: HTMLElement;
+  suppliesBreakdown: HTMLElement;
+  supplyCostEditor: HTMLElement;
+  supplyCostLabel: HTMLElement;
+  supplyCostInput: HTMLInputElement;
+  supplyCostSaveBtn: HTMLButtonElement;
+  supplyCostResetBtn: HTMLButtonElement;
   drops: HTMLElement;
   dropSub: HTMLElement;
   dropsBreakdown: HTMLElement;

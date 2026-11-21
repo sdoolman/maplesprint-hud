@@ -483,7 +483,11 @@ export function renderSplitsHtml(
     if (sortBy === "exp") return (b.s.exp_gained || 0) - (a.s.exp_gained || 0);
     if (sortBy === "xph") return b.xph - a.xph;
     if (sortBy === "kills") return (b.s.kills || 0) - (a.s.kills || 0);
-    if (sortBy === "mesos") return (b.s.mesos_gained || 0) - (a.s.mesos_gained || 0);
+    if (sortBy === "mesos") {
+      const netA = (a.s.mesos_gained || 0) - (a.s.supply_cost || 0);
+      const netB = (b.s.mesos_gained || 0) - (b.s.supply_cost || 0);
+      return netB - netA;
+    }
     if (sortBy === "drops") return (b.s.drops || 0) - (a.s.drops || 0);
     return (b.s.started_ts || 0) - (a.s.started_ts || 0);
   });
@@ -495,6 +499,12 @@ export function renderSplitsHtml(
       const chHtml = s.channel != null ? ` <span class="muted">(Ch. ${s.channel})</span>` : "";
       const livePill = isLive ? `<span class="live-row-pill">LIVE</span> ` : "";
       const mobsHtml = formatSplitMobsHtml(s.killsByMob, mobsDb);
+      const grossMesos = s.mesos_gained || 0;
+      const supplyCost = s.supply_cost || 0;
+      const netMesos = grossMesos - supplyCost;
+      const netClass = netMesos < 0 ? "num neg" : "num";
+      const supplyNote =
+        supplyCost > 0 ? `<div class="split-supply-note">-${formatCompact(supplyCost)} pots</div>` : "";
 
       return `<tr class="${isLive ? "active-split-row" : ""}" title="${safeLabel} — Map #${s.map_id}">
         <td>${livePill}<strong>${safeLabel}</strong>${chHtml} ${buildMapLinksHtml(s.map_id, escapeHtml(mapName), true)}</td>
@@ -503,7 +513,7 @@ export function renderSplitsHtml(
         <td class="accent num">${xph.toLocaleString()}/h</td>
         <td class="num">${(s.kills || 0).toLocaleString()}</td>
         <td>${mobsHtml}</td>
-        <td class="num">${(s.mesos_gained || 0).toLocaleString()}</td>
+        <td class="${netClass}">${netMesos >= 0 ? netMesos.toLocaleString() : `-${Math.abs(netMesos).toLocaleString()}`}${supplyNote}</td>
         <td class="num">${(s.drops || 0).toLocaleString()}</td>
       </tr>`;
     })

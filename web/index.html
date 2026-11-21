@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261121i" />
+  <link rel="stylesheet" href="css/style.css?v=20261122a" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -106,15 +106,27 @@
               <div id="mpSub" class="sub">Waiting for update</div>
             </div>
             <div class="card">
-              <div class="label-row"><div class="label">MESOS</div><span id="npcValueTag" class="mini-tag">NPC: +0</span></div>
+              <div class="label-row"><div class="label">NET BALANCE</div><span id="npcValueTag" class="mini-tag">Gross: +0</span></div>
               <div id="mesos" class="val gold">0</div>
-              <div id="mesoSub" class="sub">0 / hr</div>
+              <div id="mesoSub" class="sub">0 net / hr</div>
             </div>
             <div class="card">
               <div class="label">DROPS</div>
               <div id="drops" class="val accent">0</div>
               <div id="dropSub" class="sub">No drops yet</div>
               <div id="dropsBreakdown" class="breakdown-list"></div>
+            </div>
+            <div class="card">
+              <div class="label-row"><div class="label">SUPPLIES USED</div><span id="supplySpendTag" class="mini-tag">-0 mesos</span></div>
+              <div id="suppliesUsed" class="val">0</div>
+              <div id="supplySub" class="sub">No consumables used</div>
+              <div id="suppliesBreakdown" class="breakdown-list"></div>
+              <div id="supplyCostEditor" class="supply-cost-editor hidden">
+                <span id="supplyCostLabel" class="muted small">Unit cost:</span>
+                <input id="supplyCostInput" type="number" min="0" step="10" placeholder="mesos" />
+                <button id="supplyCostSaveBtn" class="mini-btn" type="button">Save</button>
+                <button id="supplyCostResetBtn" class="mini-btn ghost" type="button" title="Reset to default shop price">Default</button>
+              </div>
             </div>
           </section>
 
@@ -348,7 +360,7 @@
               <option value="exp">EXP Gained</option>
               <option value="time">Active Time</option>
               <option value="kills">Kills</option>
-              <option value="mesos">Mesos</option>
+              <option value="mesos">Net Mesos</option>
               <option value="drops">Drops</option>
             </select>
           </label>
@@ -371,7 +383,7 @@
                 <th class="num">EXP / HR</th>
                 <th class="num">Kills</th>
                 <th>Mobs</th>
-                <th class="num">Mesos</th>
+                <th class="num">Net Mesos</th>
                 <th class="num">Drops</th>
               </tr>
             </thead>
@@ -436,6 +448,6 @@
       </section>
     </div>
   </main>
-  <script type="module" src="js/main.js?v=20261121i"></script>
+  <script type="module" src="js/main.js?v=20261122a"></script>
 </body>
 </html>

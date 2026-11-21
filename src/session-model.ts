@@ -4,6 +4,7 @@ import {
   MAX_CLASSIC_LEVEL,
   ROLLING_WINDOW_MS,
   normalizeJobForLevel,
+  resolveConsumableUnitCost,
 } from "./constants.js";
 import type {
   CatalogData,
@@ -75,6 +76,10 @@ export function createSessionState(
     lastMobId: null,
     mesos: 0,
     npcLootValue: 0,
+    consumablesUsed: 0,
+    consumedByItem: {},
+    lastUsedItemId: null,
+    customItemCosts: {},
     drops: 0,
     dropsByItem: {},
     lastItemId: null,
@@ -97,7 +102,7 @@ export function createSessionState(
 
 export interface SessionModelOptions {
   storage?: StorageLike | null;
-  keys?: { level: string; job: string; splits: string; liveSession?: string };
+  keys?: { level: string; job: string; splits: string; liveSession?: string; itemCosts?: string };
   defaultWgPort?: number;
 }
 
@@ -116,6 +121,9 @@ interface PersistedLiveSnapshot {
   lastMobId: number | null;
   mesos: number;
   npcLootValue: number;
+  consumablesUsed?: number;
+  consumedByItem?: Record<number, number>;
+  lastUsedItemId?: number | null;
   drops: number;
   dropsByItem: Record<number, number>;
   lastItemId: number | null;
@@ -146,7 +154,7 @@ export interface ApplyEventResult {
 export class SessionModel {
   public readonly state: SessionState;
   private readonly storage: StorageLike | null;
-  private readonly keys: { level: string; job: string; splits: string; liveSession: string };
+  private readonly keys: { level: string; job: string; splits: string; liveSession: string; itemCosts: string };
   private readonly defaultWgPort: number;
   private pendingKillMobId: number | null = null;
   private pendingKillTs: number | null = null;
@@ -158,11 +166,14 @@ export class SessionModel {
       job: opts.keys?.job ?? "ms_char_job",
       splits: opts.keys?.splits ?? "ms_map_splits",
       liveSession: opts.keys?.liveSession ?? "ms_live_session_v1",
+      itemCosts: opts.keys?.itemCosts ?? "ms_custom_item_costs_v1",
     };
     this.defaultWgPort = opts.defaultWgPort ?? SESSION_CONFIG.defaultWgPort;
     const savedSplits = loadJson<MapSplit[]>(this.storage, this.keys.splits, []);
     const splits = Array.isArray(savedSplits) ? savedSplits : [];
     this.state = createSessionState(null, null, splits, this.defaultWgPort);
+    const savedCosts = loadJson<Record<number, number>>(this.storage, this.keys.itemCosts, {});
+    this.state.customItemCosts = savedCosts && typeof savedCosts === "object" ? savedCosts : {};
     this.restoreLiveSnapshot();
   }
 
@@ -186,6 +197,10 @@ export class SessionModel {
     this.state.lastMobId = snap.lastMobId ?? null;
     this.state.mesos = Number(snap.mesos) || 0;
     this.state.npcLootValue = Number(snap.npcLootValue) || 0;
+    this.state.consumablesUsed = Number(snap.consumablesUsed) || 0;
+    this.state.consumedByItem =
+      snap.consumedByItem && typeof snap.consumedByItem === "object" ? snap.consumedByItem : {};
+    this.state.lastUsedItemId = snap.lastUsedItemId ?? null;
     this.state.drops = Number(snap.drops) || 0;
     this.state.dropsByItem = snap.dropsByItem && typeof snap.dropsByItem === "object" ? snap.dropsByItem : {};
     this.state.lastItemId = snap.lastItemId ?? null;
@@ -220,6 +235,9 @@ export class SessionModel {
       lastMobId: this.state.lastMobId,
       mesos: this.state.mesos,
       npcLootValue: this.state.npcLootValue,
+      consumablesUsed: this.state.consumablesUsed,
+      consumedByItem: this.state.consumedByItem,
+      lastUsedItemId: this.state.lastUsedItemId,
       drops: this.state.drops,
       dropsByItem: this.state.dropsByItem,
       lastItemId: this.state.lastItemId,
@@ -239,6 +257,41 @@ export class SessionModel {
 
   public saveSplits(): void {
     saveJson(this.storage, this.keys.splits, this.state.mapSplits.slice(0, SESSION_CONFIG.maxSplits));
+  }
+
+  public getSupplyCost(catalogItems: Readonly<Record<number, { price: number | null }>>): number {
+    let total = 0;
+    for (const [idStr, qty] of Object.entries(this.state.consumedByItem)) {
+      const q = Number(qty) || 0;
+      if (q <= 0) continue;
+      total += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, catalogItems) * q;
+    }
+    return total;
+  }
+
+  public getNetProfit(catalogItems: Readonly<Record<number, { price: number | null }>>): number {
+    return this.state.mesos + this.state.npcLootValue - this.getSupplyCost(catalogItems);
+  }
+
+  public setCustomItemCost(
+    itemId: number,
+    unitCost: number | null,
+    catalogItems?: Readonly<Record<number, { price: number | null }>>
+  ): void {
+    if (unitCost === null || !Number.isFinite(unitCost) || unitCost < 0) {
+      delete this.state.customItemCosts[itemId];
+    } else {
+      this.state.customItemCosts[itemId] = Math.round(unitCost);
+    }
+    saveJson(this.storage, this.keys.itemCosts, this.state.customItemCosts);
+    if (catalogItems && this.state.currentSplit?.consumedByItem) {
+      let splitCost = 0;
+      for (const [idStr, qty] of Object.entries(this.state.currentSplit.consumedByItem)) {
+        splitCost += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, catalogItems) * (Number(qty) || 0);
+      }
+      this.state.currentSplit.supply_cost = splitCost;
+      this.saveSplits();
+    }
   }
 
   public setCharacterProgression(
@@ -412,6 +465,9 @@ export class SessionModel {
     this.state.lastMobId = null;
     this.state.mesos = 0;
     this.state.npcLootValue = 0;
+    this.state.consumablesUsed = 0;
+    this.state.consumedByItem = {};
+    this.state.lastUsedItemId = null;
     this.state.drops = 0;
     this.state.dropsByItem = {};
     this.state.lastItemId = null;
@@ -428,10 +484,12 @@ export class SessionModel {
 
   public hardReset(): void {
     this.clearPendingKill();
+    const preservedCosts = { ...this.state.customItemCosts };
     Object.assign(
       this.state,
       createSessionState(null, null, this.state.mapSplits, this.defaultWgPort)
     );
+    this.state.customItemCosts = preservedCosts;
     saveJson(this.storage, this.keys.liveSession, null);
   }
 
@@ -637,6 +695,31 @@ export class SessionModel {
         }
         this.saveSplits();
         feed.push({ text: `+${amount.toLocaleString()} mesos`, category: "mesos" });
+        break;
+      }
+
+      case "item_used": {
+        this.state.events++;
+        const itemId = Number(ev.item_id) || 0;
+        const qty = Math.max(1, Number(ev.qty) || 1);
+        this.state.consumablesUsed += qty;
+        this.state.consumedByItem[itemId] = (this.state.consumedByItem[itemId] || 0) + qty;
+        this.state.lastUsedItemId = itemId;
+        const unitCost = resolveConsumableUnitCost(itemId, this.state.customItemCosts, catalog.items);
+        const totalCost = unitCost * qty;
+        const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
+        if (split) {
+          if (!split.consumedByItem) split.consumedByItem = {};
+          split.consumedByItem[itemId] = (split.consumedByItem[itemId] || 0) + qty;
+          split.supply_cost = (split.supply_cost || 0) + totalCost;
+          splitUpdated = true;
+        }
+        this.saveSplits();
+        const it = catalog.items[itemId];
+        feed.push({
+          text: `Used ${it ? it.name : `Item #${itemId}`} ×${qty}${totalCost > 0 ? ` (-${totalCost.toLocaleString()} mesos)` : ""}`,
+          category: "mesos",
+        });
         break;
       }
     }

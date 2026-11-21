@@ -579,3 +579,57 @@ input::placeholder { color: #7c7491; }
 .session-mix-grid.hidden,
 .pill.hidden,
 .progress-track.hidden { display: none; }
+
+/* R11 Net Balance & Supplies Used */
+.val.neg, td.neg { color: #f87171; }
+.breakdown-chip.editable {
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.breakdown-chip.editable:hover {
+  border-color: var(--accent);
+  background: rgba(245, 158, 11, 0.12);
+}
+.supply-cost-editor {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.supply-cost-editor.hidden { display: none; }
+.supply-cost-editor input {
+  width: 78px;
+  height: 28px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text);
+  font-size: 12px;
+}
+.mini-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mini-btn.ghost {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted);
+}
+.mini-btn:hover { filter: brightness(1.15); }
+.split-supply-note {
+  font-size: 11px;
+  color: #f87171;
+  opacity: 0.9;
+}

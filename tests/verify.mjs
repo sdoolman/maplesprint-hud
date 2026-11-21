@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters } from "../web/js/catalog.js";
 import { CodecLoader, isCodecModule } from "../web/js/codec-loader.js";
-import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel } from "../web/js/constants.js";
+import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
 import { fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
@@ -796,4 +796,68 @@ test("CodecLoader & isCodecModule validate dynamic codec boundary safely", async
   const res = await loader.load(["file:///nonexistent/codec-does-not-exist.mjs"]);
   assert.equal(res.ready, false);
   assert.equal(res.statusLabel, "Standby");
+});
+
+test("Phase 1.2 (R11): Consumables Spend, Net Balance, custom unit costs, persistence, and Map Log Net Profit", () => {
+  const storage = createMemoryStorage();
+  const model = new SessionModel({ storage });
+  const catalog = {
+    maps: { 10003111: { name: "Swamp of the Silent Crocodile", street: "Swamp Region" } },
+    mobs: {},
+    items: {
+      2000002: { name: "White Potion", price: 160 }, // NPC sell 160, Classic shop buy 320
+      2010005: { name: "Lemon", price: 15 },
+      2999999: { name: "Custom Elixir", price: 125 }, // Not in shop table -> 2x NPC sell = 250
+    },
+  };
+
+  // Unit cost resolution priority: custom > shop table > 2x NPC sell
+  assert.equal(resolveConsumableUnitCost(2000002, {}, catalog.items), 320);
+  assert.equal(resolveConsumableUnitCost(2999999, {}, catalog.items), 250);
+  assert.equal(resolveConsumableUnitCost(2000002, { 2000002: 400 }, catalog.items), 400);
+  assert.equal(formatCompact(-12_400), "-12.4k");
+
+  // Map enter + gross income (500 mesos) + 3 White Potions (-960 mesos) -> Net -460
+  model.applyEvent({ type: "map_change", map_id: 10003111, channel: 24, ts: 10_000 }, catalog);
+  model.applyEvent({ type: "meso_loot", amount: 500, ts: 11_000 }, catalog);
+  const usedRes = model.applyEvent({ type: "item_used", item_id: 2000002, qty: 3, ts: 12_000 }, catalog);
+  assert.equal(model.state.consumablesUsed, 3);
+  assert.equal(model.state.consumedByItem[2000002], 3);
+  assert.equal(model.getSupplyCost(catalog.items), 960);
+  assert.equal(model.getNetProfit(catalog.items), -460);
+  assert.equal(model.state.currentSplit?.supply_cost, 960);
+  assert.equal(usedRes.feed[0].category, "mesos");
+  assert.match(usedRes.feed[0].text, /White Potion ×3/);
+
+  // Override unit cost of White Potion to 100 -> supply cost recalculates live to 300, net becomes +200
+  model.setCustomItemCost(2000002, 100, catalog.items);
+  assert.equal(model.getSupplyCost(catalog.items), 300);
+  assert.equal(model.getNetProfit(catalog.items), 200);
+  assert.equal(model.state.currentSplit?.supply_cost, 300);
+
+  // Reload restores consumables AND custom unit costs
+  const reloaded = new SessionModel({ storage });
+  assert.equal(reloaded.state.consumablesUsed, 3);
+  assert.equal(reloaded.state.consumedByItem[2000002], 3);
+  assert.equal(reloaded.state.customItemCosts[2000002], 100);
+  assert.equal(reloaded.getNetProfit(catalog.items), 200);
+
+  // Soft reset clears consumablesUsed but preserves custom unit costs
+  reloaded.softReset(20_000);
+  assert.equal(reloaded.state.consumablesUsed, 0);
+  assert.deepEqual(reloaded.state.consumedByItem, {});
+  assert.equal(reloaded.state.customItemCosts[2000002], 100);
+
+  // Map Log renders Net Mesos + supply spend note and sorts by Net Profit
+  const splitsHtml = renderSplitsHtml(
+    [
+      { map_id: 10003111, channel: 24, started_ts: 10_000, active_ms: 60_000, exp_gained: 1000, kills: 10, mesos_gained: 500, supply_cost: 960, drops: 1 },
+    ],
+    catalog.maps,
+    { sortBy: "mesos" }
+  );
+  assert.match(splitsHtml, /-460/);
+  assert.match(splitsHtml, /-960 pots/);
+  assert.match(html, /id="suppliesUsed"/);
+  assert.match(html, /id="supplyCostEditor"/);
 });

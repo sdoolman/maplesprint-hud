@@ -128,6 +128,8 @@ export interface MapSplit {
   kills: number;
   killsByMob?: Record<number, MobKillTally>;
   mesos_gained: number;
+  supply_cost?: number;
+  consumedByItem?: Record<number, number>;
   drops: number;
 }
 
@@ -145,6 +147,10 @@ export interface SessionState {
   lastMobId: number | null;
   mesos: number;
   npcLootValue: number;
+  consumablesUsed: number;
+  consumedByItem: Record<number, number>;
+  lastUsedItemId: number | null;
+  customItemCosts: Record<number, number>;
   drops: number;
   dropsByItem: Record<number, number>;
   lastItemId: number | null;
@@ -230,6 +236,12 @@ export type TelemetryEvent =
       type: "meso_loot";
       ts?: number;
       amount: number;
+    }
+  | {
+      type: "item_used";
+      ts?: number;
+      item_id: number;
+      qty?: number;
     };
 
 export interface InitPayload {

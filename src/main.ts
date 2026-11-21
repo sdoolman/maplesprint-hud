@@ -8,6 +8,7 @@ import {
   base64ToBytes,
   formatCompact,
   formatDuration,
+  resolveConsumableUnitCost,
 } from "./constants.js";
 import { getEl } from "./dom.js";
 import {
@@ -167,6 +168,15 @@ const mpSubEl = getEl("mpSub");
 const mesosEl = getEl("mesos");
 const npcValueTagEl = getEl("npcValueTag");
 const mesoSubEl = getEl("mesoSub");
+const suppliesUsedEl = getEl("suppliesUsed");
+const supplySpendTagEl = getEl("supplySpendTag");
+const supplySubEl = getEl("supplySub");
+const suppliesBreakdownEl = getEl("suppliesBreakdown");
+const supplyCostEditorEl = getEl("supplyCostEditor");
+const supplyCostLabelEl = getEl("supplyCostLabel");
+const supplyCostInputEl = getEl("supplyCostInput");
+const supplyCostSaveBtn = getEl("supplyCostSaveBtn");
+const supplyCostResetBtn = getEl("supplyCostResetBtn");
 const dropsEl = getEl("drops");
 const dropSubEl = getEl("dropSub");
 const dropsBreakdownEl = getEl("dropsBreakdown");
@@ -458,11 +468,58 @@ function renderCombatAndVitals(activeSec: number): void {
     state.mp !== null ? (state.maxMp ? `${state.mp.toLocaleString()}/${state.maxMp.toLocaleString()}` : String(state.mp)) : "--";
 }
 
+let editingSupplyItemId: number | null = null;
+
+function openSupplyCostEditor(itemId: number): void {
+  editingSupplyItemId = itemId;
+  const it = db.items[itemId];
+  const currentCost = resolveConsumableUnitCost(itemId, state.customItemCosts, db.items);
+  supplyCostLabelEl.textContent = `${it ? it.name : `Item #${itemId}`}:`;
+  supplyCostInputEl.value = String(currentCost);
+  supplyCostEditorEl.classList.remove("hidden");
+  supplyCostInputEl.focus();
+  supplyCostInputEl.select();
+}
+
+function closeSupplyCostEditor(): void {
+  editingSupplyItemId = null;
+  supplyCostEditorEl.classList.add("hidden");
+}
+
+supplyCostSaveBtn.addEventListener("click", () => {
+  if (editingSupplyItemId === null) return;
+  const val = Math.max(0, Math.round(Number(supplyCostInputEl.value) || 0));
+  sessionModel.setCustomItemCost(editingSupplyItemId, val, db.items);
+  closeSupplyCostEditor();
+  render();
+});
+
+supplyCostResetBtn.addEventListener("click", () => {
+  if (editingSupplyItemId === null) return;
+  sessionModel.setCustomItemCost(editingSupplyItemId, null, db.items);
+  closeSupplyCostEditor();
+  render();
+});
+
+supplyCostInputEl.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") supplyCostSaveBtn.click();
+  else if (ev.key === "Escape") closeSupplyCostEditor();
+});
+
 function renderInventory(activeSec: number): void {
-  const netMesos = state.mesos + state.npcLootValue;
-  mesosEl.textContent = netMesos.toLocaleString();
-  npcValueTagEl.textContent = `NPC: +${formatCompact(state.npcLootValue)}`;
-  mesoSubEl.textContent = state.startTs ? `${Math.round((netMesos * 3600) / activeSec).toLocaleString()} / hr` : "0 / hr";
+  const grossMesos = state.mesos + state.npcLootValue;
+  const supplyCost = sessionModel.getSupplyCost(db.items);
+  const netMesos = grossMesos - supplyCost;
+  const netPerHr = state.startTs ? Math.round((netMesos * 3600) / activeSec) : 0;
+
+  mesosEl.textContent = netMesos < 0 ? `-${Math.abs(netMesos).toLocaleString()}` : netMesos.toLocaleString();
+  mesosEl.classList.toggle("neg", netMesos < 0);
+  mesosEl.classList.toggle("gold", netMesos >= 0);
+  npcValueTagEl.textContent =
+    supplyCost > 0
+      ? `Gross: +${formatCompact(grossMesos)} · Pots: -${formatCompact(supplyCost)}`
+      : `Gross: +${formatCompact(grossMesos)} (NPC +${formatCompact(state.npcLootValue)})`;
+  mesoSubEl.textContent = `${netPerHr < 0 ? `-${Math.abs(netPerHr).toLocaleString()}` : netPerHr.toLocaleString()} net / hr`;
 
   dropsEl.textContent = state.drops.toLocaleString();
   if (state.lastItemId !== null) {
@@ -480,6 +537,39 @@ function renderInventory(activeSec: number): void {
     const it = db.items[e.id];
     return `${it ? it.name : `Item #${e.id}`} ×${e.qty}`;
   });
+
+  // R11: Supplies Used breakdown + click-to-edit unit cost
+  suppliesUsedEl.textContent = state.consumablesUsed.toLocaleString();
+  supplySpendTagEl.textContent = supplyCost > 0 ? `-${formatCompact(supplyCost)} mesos` : "-0 mesos";
+  if (state.lastUsedItemId !== null) {
+    const it = db.items[state.lastUsedItemId];
+    supplySubEl.textContent = `${it ? it.name : `Item #${state.lastUsedItemId}`} (click chip to set price)`;
+  } else {
+    supplySubEl.textContent = "No consumables used";
+  }
+
+  const supplyEntries = Object.entries(state.consumedByItem)
+    .map(([id, qty]) => {
+      const numId = Number(id);
+      const q = Number(qty) || 0;
+      const unitCost = resolveConsumableUnitCost(numId, state.customItemCosts, db.items);
+      return { id: numId, qty: q, totalCost: unitCost * q };
+    })
+    .filter((e) => e.qty > 0)
+    .sort((a, b) => b.totalCost - a.totalCost || b.qty - a.qty);
+
+  suppliesBreakdownEl.replaceChildren();
+  for (const entry of supplyEntries.slice(0, 5)) {
+    const it = db.items[entry.id];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "breakdown-chip editable";
+    btn.title = "Click to override unit cost (mesos)";
+    const costLabel = entry.totalCost > 0 ? ` · ${formatCompact(entry.totalCost)}` : "";
+    btn.textContent = `${it ? it.name : `Item #${entry.id}`} ×${entry.qty}${costLabel} ✎`;
+    btn.addEventListener("click", () => openSupplyCostEditor(entry.id));
+    suppliesBreakdownEl.append(btn);
+  }
 }
 
 function getChallengeMobContext(): ChallengeMobContext {
