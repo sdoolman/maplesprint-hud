@@ -1,33 +1,27 @@
-// @ts-check
-"use strict";
+import type { FeedCategory } from "./types.js";
 
-/**
- * Owns the filterable Live Feed list and category filter chip bar.
- */
+/** Owns the filterable Live Feed list and category filter chip bar. */
 export class FeedView {
-  /**
-   * @param {HTMLElement} listEl
-   * @param {HTMLElement} filtersEl
-   * @param {number} [maxItems]
-   */
-  constructor(listEl, filtersEl, maxItems = 60) {
+  private readonly listEl: HTMLElement;
+  private readonly filtersEl: HTMLElement;
+  private readonly maxItems: number;
+  private activeCategory: FeedCategory = "all";
+
+  constructor(listEl: HTMLElement, filtersEl: HTMLElement, maxItems = 60) {
     this.listEl = listEl;
     this.filtersEl = filtersEl;
     this.maxItems = maxItems;
-    /** @type {import("./types.js").FeedCategory} */
-    this.activeCategory = "all";
 
     this.filtersEl.addEventListener("click", (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
       const btn = target?.closest("[data-feed-cat]");
       if (!btn) return;
-      const cat = /** @type {import("./types.js").FeedCategory} */ (btn.getAttribute("data-feed-cat") || "all");
+      const cat = (btn.getAttribute("data-feed-cat") || "all") as FeedCategory;
       this.setCategory(cat);
     });
   }
 
-  /** @param {import("./types.js").FeedCategory} cat */
-  setCategory(cat) {
+  public setCategory(cat: FeedCategory): void {
     this.activeCategory = cat || "all";
     for (const btn of this.filtersEl.querySelectorAll("[data-feed-cat]")) {
       btn.classList.toggle("active", btn.getAttribute("data-feed-cat") === this.activeCategory);
@@ -38,12 +32,7 @@ export class FeedView {
     }
   }
 
-  /**
-   * @param {string} text
-   * @param {import("./types.js").FeedCategory} [category]
-   * @param {boolean} [major]
-   */
-  add(text, category = "general", major = false) {
+  public add(text: string, category: Exclude<FeedCategory, "all"> = "general", major = false): void {
     const li = document.createElement("li");
     li.dataset.cat = category;
     if (major) li.classList.add("major");
@@ -62,26 +51,20 @@ export class FeedView {
     }
   }
 
-  clear() {
+  public clear(): void {
     this.listEl.replaceChildren();
   }
 }
 
-/**
- * Owns non-intrusive toast notifications for sprint & challenge milestones.
- */
+/** Owns non-intrusive toast notifications for sprint & challenge milestones. */
 export class ToastView {
-  /** @param {HTMLElement} containerEl */
-  constructor(containerEl) {
+  private readonly containerEl: HTMLElement;
+
+  constructor(containerEl: HTMLElement) {
     this.containerEl = containerEl;
   }
 
-  /**
-   * @param {string} title
-   * @param {string} body
-   * @param {number} [durationMs]
-   */
-  show(title, body, durationMs = 4500) {
+  public show(title: string, body: string, durationMs = 4500): void {
     const el = document.createElement("div");
     el.className = "toast";
     const strong = document.createElement("strong");

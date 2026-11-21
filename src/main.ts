@@ -1,6 +1,5 @@
-// @ts-check
-"use strict";
-
+import { fetchCatalog } from "./catalog.js";
+import { CodecLoader } from "./codec-loader.js";
 import {
   AUTO_PAUSE_IDLE_MS,
   DEFAULT_DB,
@@ -9,10 +8,16 @@ import {
   base64ToBytes,
   formatCompact,
   formatDuration,
-  requireEl,
 } from "./constants.js";
-import { fetchCatalog } from "./catalog.js";
-import { ENDPOINT_CONFIG, EndpointClient, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "./endpoint.js";
+import { getEl } from "./dom.js";
+import {
+  ENDPOINT_CONFIG,
+  EndpointClient,
+  fetchWireGuardConf,
+  probeEndpoint,
+  sanitizeEndpointUrl,
+  type EndpointProbeResult,
+} from "./endpoint.js";
 import { FeedView, ToastView } from "./feed-view.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.js";
 import { PipOverlay } from "./pip.js";
@@ -27,6 +32,19 @@ import {
   renderChallengesTabHtml,
   renderHudChallengesHtml,
 } from "./sprints.js";
+import type {
+  CatalogData,
+  ChallengeMobContext,
+  MeasuredRates,
+  SecondaryGoalType,
+  ServerMessage,
+  SprintCompoundRule,
+  SprintGoalType,
+  SprintPace,
+  TabRoute,
+  TargetSprint,
+  TelemetryEvent,
+} from "./types.js";
 
 const HUD_CONFIG = Object.freeze({
   maxFeedItems: 60,
@@ -48,8 +66,7 @@ const STORAGE_KEYS = Object.freeze({
   sprintHistory: "ms_sprint_history_v1",
 });
 
-/** @type {Record<string, string>} */
-const SPRINT_TYPE_LABELS = {
+const SPRINT_TYPE_LABELS: Record<SprintGoalType, string> = {
   exp_pct: "TARGET VALUE (% EXP)",
   time: "TARGET MINUTES",
   kills: "TARGET KILLS",
@@ -58,117 +75,117 @@ const SPRINT_TYPE_LABELS = {
   mix: "PRIMARY TIME (MIN)",
 };
 
-// --- DOM Bindings ---
-const endpointInput = /** @type {HTMLInputElement} */ (requireEl("endpointUrl"));
-const connectBtn = /** @type {HTMLButtonElement} */ (requireEl("connectBtn"));
-const dbSourceSelect = /** @type {HTMLSelectElement} */ (requireEl("dbSource"));
-const downloadWgConfBtn = /** @type {HTMLButtonElement} */ (requireEl("downloadWgConfBtn"));
-const wgTunnelStatus = requireEl("wgTunnelStatus");
-const endpointStatusBadge = requireEl("endpointStatusBadge");
-const outboundIpTag = requireEl("outboundIpTag");
-const wasmNodeDetail = requireEl("wasmNodeDetail");
-const softResetBtn = /** @type {HTMLButtonElement} */ (requireEl("softResetBtn"));
-const pipBtn = /** @type {HTMLButtonElement} */ (requireEl("pipBtn"));
-const wakeBtn = /** @type {HTMLButtonElement} */ (requireEl("wakeBtn"));
-const statusDot = requireEl("statusDot");
-const grindStateBadge = requireEl("grindStateBadge");
-const mapLine = requireEl("mapLine");
-const feedEl = requireEl("feed");
-const eventCountEl = requireEl("eventCount");
+// --- Strongly-Typed DOM Bindings (zero manual casts) ---
+const endpointInput = getEl("endpointUrl");
+const connectBtn = getEl("connectBtn");
+const dbSourceSelect = getEl("dbSource");
+const downloadWgConfBtn = getEl("downloadWgConfBtn");
+const wgTunnelStatus = getEl("wgTunnelStatus");
+const endpointStatusBadge = getEl("endpointStatusBadge");
+const outboundIpTag = getEl("outboundIpTag");
+const wasmNodeDetail = getEl("wasmNodeDetail");
+const softResetBtn = getEl("softResetBtn");
+const pipBtn = getEl("pipBtn");
+const wakeBtn = getEl("wakeBtn");
+const statusDot = getEl("statusDot");
+const grindStateBadge = getEl("grindStateBadge");
+const mapLine = getEl("mapLine");
+const feedEl = getEl("feed");
+const eventCountEl = getEl("eventCount");
 
-const tabHud = requireEl("tabHud");
-const tabSessions = requireEl("tabSessions");
-const tabChallenges = requireEl("tabChallenges");
-const tabGuide = requireEl("tabGuide");
-const tabHistory = requireEl("tabHistory");
-const tabSetup = requireEl("tabSetup");
-const viewHud = requireEl("viewHud");
-const viewSessions = requireEl("viewSessions");
-const viewChallenges = requireEl("viewChallenges");
-const viewGuide = requireEl("viewGuide");
-const viewHistory = requireEl("viewHistory");
-const viewSetup = requireEl("viewSetup");
-const toastContainer = requireEl("toastContainer");
+const tabHud = getEl("tabHud");
+const tabSessions = getEl("tabSessions");
+const tabChallenges = getEl("tabChallenges");
+const tabGuide = getEl("tabGuide");
+const tabHistory = getEl("tabHistory");
+const tabSetup = getEl("tabSetup");
+const viewHud = getEl("viewHud");
+const viewSessions = getEl("viewSessions");
+const viewChallenges = getEl("viewChallenges");
+const viewGuide = getEl("viewGuide");
+const viewHistory = getEl("viewHistory");
+const viewSetup = getEl("viewSetup");
+const toastContainer = getEl("toastContainer");
 
-const hudSprintTitle = requireEl("hudSprintTitle");
-const hudSprintDetail = requireEl("hudSprintDetail");
-const hudSprintEta = requireEl("hudSprintEta");
-const hudPlanSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("hudPlanSprintBtn"));
-const hudClearSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("hudClearSprintBtn"));
-const hudSprintTrack = requireEl("hudSprintTrack");
-const hudSprintBar = requireEl("hudSprintBar");
-const hudManageChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("hudManageChallengesBtn"));
-const hudChallengesList = requireEl("hudChallengesList");
-const feedFiltersEl = requireEl("feedFilters");
+const hudSprintTitle = getEl("hudSprintTitle");
+const hudSprintDetail = getEl("hudSprintDetail");
+const hudSprintEta = getEl("hudSprintEta");
+const hudPlanSprintBtn = getEl("hudPlanSprintBtn");
+const hudClearSprintBtn = getEl("hudClearSprintBtn");
+const hudSprintTrack = getEl("hudSprintTrack");
+const hudSprintBar = getEl("hudSprintBar");
+const hudManageChallengesBtn = getEl("hudManageChallengesBtn");
+const hudChallengesList = getEl("hudChallengesList");
+const feedFiltersEl = getEl("feedFilters");
 
-const sprintMapContextEl = requireEl("sprintMapContext");
-const sprintTemplatesRow = requireEl("sprintTemplatesRow");
-const sprintTypeSelect = /** @type {HTMLSelectElement} */ (requireEl("sprintTypeSelect"));
-const sprintValueLabel = requireEl("sprintValueLabel");
-const sprintValueInput = /** @type {HTMLInputElement} */ (requireEl("sprintValueInput"));
-const sprintMobField = requireEl("sprintMobField");
-const sprintMobSelect = /** @type {HTMLSelectElement} */ (requireEl("sprintMobSelect"));
-const sprintPaceSelect = /** @type {HTMLSelectElement} */ (requireEl("sprintPaceSelect"));
-const sprintMixRow = requireEl("sprintMixRow");
-const sprintCompoundMode = /** @type {HTMLSelectElement} */ (requireEl("sprintCompoundMode"));
-const sprintSecondaryType = /** @type {HTMLSelectElement} */ (requireEl("sprintSecondaryType"));
-const sprintSecondaryValue = /** @type {HTMLInputElement} */ (requireEl("sprintSecondaryValue"));
-const sprintCalcEstimateEl = requireEl("sprintCalcEstimate");
-const startSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("startSprintBtn"));
+const sprintMapContextEl = getEl("sprintMapContext");
+const sprintTemplatesRow = getEl("sprintTemplatesRow");
+const sprintTypeSelect = getEl("sprintTypeSelect");
+const sprintValueLabel = getEl("sprintValueLabel");
+const sprintValueInput = getEl("sprintValueInput");
+const sprintMobField = getEl("sprintMobField");
+const sprintMobSelect = getEl("sprintMobSelect");
+const sprintPaceSelect = getEl("sprintPaceSelect");
+const sprintMixRow = getEl("sprintMixRow");
+const sprintCompoundMode = getEl("sprintCompoundMode");
+const sprintSecondaryType = getEl("sprintSecondaryType");
+const sprintSecondaryValue = getEl("sprintSecondaryValue");
+const sprintCalcEstimateEl = getEl("sprintCalcEstimate");
+const startSprintBtn = getEl("startSprintBtn");
 
-const challengesActiveZone = requireEl("challengesActiveZone");
-const challengesLibraryZone = requireEl("challengesLibraryZone");
-const activeChallengesCount = requireEl("activeChallengesCount");
-const weeklySprintsTag = requireEl("weeklySprintsTag");
-const rerollAllChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("rerollAllChallengesBtn"));
-const clearChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("clearChallengesBtn"));
-const challengesActiveList = requireEl("challengesActiveList");
-const challengeCategoryFilter = /** @type {HTMLSelectElement} */ (requireEl("challengeCategoryFilter"));
-const challengesLibraryList = requireEl("challengesLibraryList");
+const challengesActiveZone = getEl("challengesActiveZone");
+const challengesLibraryZone = getEl("challengesLibraryZone");
+const activeChallengesCount = getEl("activeChallengesCount");
+const weeklySprintsTag = getEl("weeklySprintsTag");
+const rerollAllChallengesBtn = getEl("rerollAllChallengesBtn");
+const clearChallengesBtn = getEl("clearChallengesBtn");
+const challengesActiveList = getEl("challengesActiveList");
+const challengeCategoryFilter = getEl("challengeCategoryFilter");
+const challengesLibraryList = getEl("challengesLibraryList");
 
-const charLevelBadge = requireEl("charLevelBadge");
-const charJobBadge = requireEl("charJobBadge");
-const levelExpDetailEl = requireEl("levelExpDetail");
-const levelPctEl = requireEl("levelPct");
-const ttlEl = requireEl("ttl");
-const levelProgressBar = requireEl("levelProgressBar");
+const charLevelBadge = getEl("charLevelBadge");
+const charJobBadge = getEl("charJobBadge");
+const levelExpDetailEl = getEl("levelExpDetail");
+const levelPctEl = getEl("levelPct");
+const ttlEl = getEl("ttl");
+const levelProgressBar = getEl("levelProgressBar");
 
-const xphEl = requireEl("xph");
-const xph5mEl = requireEl("xph5m");
-const elapsedEl = requireEl("elapsed");
-const sessionExpEl = requireEl("sessionExp");
-const lastExpEl = requireEl("lastExp");
-const killsEl = requireEl("kills");
-const lastMobEl = requireEl("lastMob");
-const killsBreakdownEl = requireEl("killsBreakdown");
-const kpmEl = requireEl("kpm");
-const dpmEl = requireEl("dpm");
-const hpEl = requireEl("hp");
-const hpSubEl = requireEl("hpSub");
-const mpEl = requireEl("mp");
-const mpSubEl = requireEl("mpSub");
-const mesosEl = requireEl("mesos");
-const npcValueTagEl = requireEl("npcValueTag");
-const mesoSubEl = requireEl("mesoSub");
-const dropsEl = requireEl("drops");
-const dropSubEl = requireEl("dropSub");
-const dropsBreakdownEl = requireEl("dropsBreakdown");
+const xphEl = getEl("xph");
+const xph5mEl = getEl("xph5m");
+const elapsedEl = getEl("elapsed");
+const sessionExpEl = getEl("sessionExp");
+const lastExpEl = getEl("lastExp");
+const killsEl = getEl("kills");
+const lastMobEl = getEl("lastMob");
+const killsBreakdownEl = getEl("killsBreakdown");
+const kpmEl = getEl("kpm");
+const dpmEl = getEl("dpm");
+const hpEl = getEl("hp");
+const hpSubEl = getEl("hpSub");
+const mpEl = getEl("mp");
+const mpSubEl = getEl("mpSub");
+const mesosEl = getEl("mesos");
+const npcValueTagEl = getEl("npcValueTag");
+const mesoSubEl = getEl("mesoSub");
+const dropsEl = getEl("drops");
+const dropSubEl = getEl("dropSub");
+const dropsBreakdownEl = getEl("dropsBreakdown");
 
-const guideLevelInput = /** @type {HTMLInputElement} */ (requireEl("guideLevel"));
-const guideJobSelect = /** @type {HTMLSelectElement} */ (requireEl("guideJob"));
-const guideSortSelect = /** @type {HTMLSelectElement} */ (requireEl("guideSort"));
-const guideSearchInput = /** @type {HTMLInputElement} */ (requireEl("guideSearch"));
-const guideListEl = requireEl("guideList");
+const guideLevelInput = getEl("guideLevel");
+const guideJobSelect = getEl("guideJob");
+const guideSortSelect = getEl("guideSort");
+const guideSearchInput = getEl("guideSearch");
+const guideListEl = getEl("guideList");
 
-const splitMinTimeInput = /** @type {HTMLInputElement} */ (requireEl("splitMinTime"));
-const splitSortSelect = /** @type {HTMLSelectElement} */ (requireEl("splitSort"));
-const splitSearchInput = /** @type {HTMLInputElement} */ (requireEl("splitSearch"));
-const splitOnlyKillsCheck = /** @type {HTMLInputElement} */ (requireEl("splitOnlyKills"));
-const splitsTableBody = requireEl("splitsTableBody");
-const exportSplitsBtn = requireEl("exportSplitsBtn");
-const clearSplitsBtn = requireEl("clearSplitsBtn");
+const splitMinTimeInput = getEl("splitMinTime");
+const splitSortSelect = getEl("splitSort");
+const splitSearchInput = getEl("splitSearch");
+const splitOnlyKillsCheck = getEl("splitOnlyKills");
+const splitsTableBody = getEl("splitsTableBody");
+const exportSplitsBtn = getEl("exportSplitsBtn");
+const clearSplitsBtn = getEl("clearSplitsBtn");
 
-// --- Models & Views ---
+// --- Models, Services & Views ---
 const params = new URLSearchParams(window.location.search);
 endpointInput.value =
   params.get("endpoint") ||
@@ -194,12 +211,12 @@ const sprintStore = new SprintStore({
   initialLevel: state.level ?? HUD_CONFIG.defaultGuideLevel,
 });
 
+const codecLoader = new CodecLoader();
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121f", import.meta.url).href);
+const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121g", import.meta.url).href);
 
-/** @type {import("./types.js").CatalogData} */
-const db = {
+const db: CatalogData = {
   maps: {},
   mobs: {},
   items: {},
@@ -208,8 +225,7 @@ const db = {
 };
 
 // --- Character Level & Job Read-Only Badges ---
-/** @param {number | null} jobId */
-function guideFilterForJob(jobId) {
+function guideFilterForJob(jobId: number | null): string {
   if (jobId == null) return "all";
   const id = Number(jobId) || 0;
   if (id >= 230 && id <= 232) return "cleric";
@@ -221,21 +237,12 @@ function guideFilterForJob(jobId) {
   return "all";
 }
 
-function renderCharacterIdentity() {
+function renderCharacterIdentity(): void {
   charLevelBadge.textContent = state.level !== null ? `Lv. ${state.level}` : "Lv. N/A";
-  if (state.job === null) {
-    charJobBadge.textContent = "N/A";
-  } else {
-    const names = /** @type {Record<number, string>} */ (JOB_NAMES);
-    charJobBadge.textContent = names[state.job] || `Job #${state.job}`;
-  }
+  charJobBadge.textContent = state.job === null ? "N/A" : JOB_NAMES[state.job] || `Job #${state.job}`;
 }
 
-/**
- * @param {boolean} levelChanged
- * @param {boolean} jobChanged
- */
-function syncDetectedCharacterToGuide(levelChanged, jobChanged) {
+function syncDetectedCharacterToGuide(levelChanged: boolean, jobChanged: boolean): void {
   if (levelChanged && state.level !== null) {
     guideLevelInput.value = String(state.level);
   }
@@ -249,47 +256,24 @@ renderCharacterIdentity();
 guideLevelInput.value = String(state.level ?? HUD_CONFIG.defaultGuideLevel);
 
 // --- Codec & Local Relay Endpoint ---
-const codecEngine = {
-  ready: false,
-  /** @type {{ feedChunk: (flow: string, seq: number, data: Uint8Array) => import("./types.js").TelemetryEvent[], reset?: () => void } | null} */
-  decoder: null,
-};
-
-async function initCodec() {
+async function initCodec(): Promise<void> {
   const customCodec = params.get("codec") || localStorage.getItem(STORAGE_KEYS.codec) || "";
   if (params.get("codec")) localStorage.setItem(STORAGE_KEYS.codec, customCodec);
 
-  /** @type {string[]} */
-  const candidates = [];
+  const candidates: string[] = [];
   if (customCodec.trim()) {
     const clean = customCodec.trim();
     candidates.push(clean.endsWith(".mjs") || clean.endsWith(".js") ? clean : `${clean.replace(/\/+$/, "")}/codec.mjs`);
   }
   candidates.push(new URL("../codec.mjs", import.meta.url).href);
 
-  for (const url of candidates) {
-    try {
-      const mod = await import(url);
-      if (typeof mod.MapleDecoder !== "function") continue;
-      codecEngine.decoder = new mod.MapleDecoder();
-      codecEngine.ready = true;
-      wasmNodeDetail.textContent = "Ready";
-      wasmNodeDetail.classList.add("online");
-      return;
-    } catch {
-      // Try next candidate
-    }
-  }
-  wasmNodeDetail.textContent = "Standby";
+  const loaded = await codecLoader.load(candidates);
+  wasmNodeDetail.textContent = loaded.statusLabel;
+  wasmNodeDetail.classList.toggle("online", loaded.ready);
 }
 
-/**
- * @param {string} flow
- * @param {number} seq
- * @param {string} b64Data
- */
-function ingestRawChunk(flow, seq, b64Data) {
-  if (!codecEngine.ready || !codecEngine.decoder || !b64Data) return;
+function ingestRawChunk(flow: string, seq: number, b64Data: string): void {
+  if (!codecLoader.state.ready || !b64Data) return;
   const payload = base64ToBytes(b64Data);
   if (payload.length === 0) return;
 
@@ -297,8 +281,8 @@ function ingestRawChunk(flow, seq, b64Data) {
   wgTunnelStatus.textContent = `Active (${state.rawChunksReceived.toLocaleString()} segs)`;
   wgTunnelStatus.classList.add("online");
 
-  const events = codecEngine.decoder.feedChunk(flow, seq, payload);
-  if (Array.isArray(events) && events.length > 0) {
+  const events = codecLoader.feedChunk(flow, seq, payload);
+  if (events.length > 0) {
     for (const ev of events) handleEvent(ev);
     render();
   } else if (state.rawChunksReceived === 1 || state.mapId === null) {
@@ -306,16 +290,15 @@ function ingestRawChunk(flow, seq, b64Data) {
   }
 }
 
-/** @param {Awaited<ReturnType<typeof probeEndpoint>>} result */
-function applyEndpointProbeUI(result) {
-  if (result.invalid) {
-    endpointStatusBadge.textContent = result.error || "Invalid URL";
+function applyEndpointProbeUI(result: EndpointProbeResult): void {
+  if (!result.ok && result.invalid) {
+    endpointStatusBadge.textContent = result.error;
     endpointStatusBadge.classList.remove("online");
     connectBtn.disabled = true;
     connectBtn.textContent = "Invalid URL";
     return;
   }
-  if (result.ok && result.status) {
+  if (result.ok) {
     const st = result.status;
     endpointStatusBadge.textContent = `ONLINE (${st.mode || "relay"})`;
     endpointStatusBadge.classList.add("online");
@@ -324,7 +307,7 @@ function applyEndpointProbeUI(result) {
     connectBtn.title = "Connect to local endpoint WebSocket";
     if (typeof st.wg_port === "number" && st.wg_port > 0) {
       state.observedWgPort = st.wg_port;
-      if (!state.rawChunksReceived && !(st.packets_relayed > 0)) {
+      if (!state.rawChunksReceived && !((st.packets_relayed ?? 0) > 0)) {
         if (st.wg_handshake) {
           wgTunnelStatus.textContent = "Tunnel Ready (Launch game)";
           wgTunnelStatus.classList.add("online");
@@ -356,7 +339,7 @@ function applyEndpointProbeUI(result) {
   }
 }
 
-async function refreshEndpointStatus() {
+async function refreshEndpointStatus(): Promise<void> {
   applyEndpointProbeUI(await probeEndpoint(endpointInput.value));
 }
 
@@ -384,7 +367,7 @@ const endpointClient = new EndpointClient({
   },
 });
 
-function connectToEndpoint() {
+function connectToEndpoint(): void {
   const check = sanitizeEndpointUrl(endpointInput.value);
   if (!check.ok) {
     endpointStatusBadge.textContent = check.error;
@@ -393,7 +376,7 @@ function connectToEndpoint() {
   }
   localStorage.setItem(STORAGE_KEYS.endpoint, check.httpBase);
   localStorage.setItem(STORAGE_KEYS.db, dbSourceSelect.value || DEFAULT_DB);
-  refreshEndpointStatus();
+  void refreshEndpointStatus();
   endpointClient.connect(check.httpBase);
 }
 
@@ -406,8 +389,8 @@ downloadWgConfBtn.addEventListener("click", async () => {
   a.click();
 });
 
-async function loadCatalog() {
-  const dbStatus = requireEl("dbStatus");
+async function loadCatalog(): Promise<void> {
+  const dbStatus = getEl("dbStatus");
   dbStatus.textContent = "Loading...";
   try {
     const loaded = await fetchCatalog(dbSourceSelect.value || DEFAULT_DB);
@@ -428,13 +411,11 @@ async function loadCatalog() {
 }
 
 // --- HUD View Renderers ---
-/**
- * @template T
- * @param {HTMLElement} container
- * @param {T[]} entries
- * @param {(entry: T) => string} formatEntry
- */
-function renderBreakdownChips(container, entries, formatEntry) {
+function renderBreakdownChips<T>(
+  container: HTMLElement,
+  entries: readonly T[],
+  formatEntry: (entry: T) => string
+): void {
   container.replaceChildren();
   for (const entry of entries.slice(0, 4)) {
     const chip = document.createElement("span");
@@ -444,8 +425,7 @@ function renderBreakdownChips(container, entries, formatEntry) {
   }
 }
 
-/** @param {number} activeSec */
-function renderCombatAndVitals(activeSec) {
+function renderCombatAndVitals(activeSec: number): void {
   killsEl.textContent = String(state.kills);
   if (state.lastMobId !== null) {
     const mob = db.mobs[state.lastMobId];
@@ -478,8 +458,7 @@ function renderCombatAndVitals(activeSec) {
     state.mp !== null ? (state.maxMp ? `${state.mp.toLocaleString()}/${state.maxMp.toLocaleString()}` : String(state.mp)) : "--";
 }
 
-/** @param {number} activeSec */
-function renderInventory(activeSec) {
+function renderInventory(activeSec: number): void {
   const netMesos = state.mesos + state.npcLootValue;
   mesosEl.textContent = netMesos.toLocaleString();
   npcValueTagEl.textContent = `NPC: +${formatCompact(state.npcLootValue)}`;
@@ -503,8 +482,7 @@ function renderInventory(activeSec) {
   });
 }
 
-/** @returns {import("./types.js").ChallengeMobContext} */
-function getChallengeMobContext() {
+function getChallengeMobContext(): ChallengeMobContext {
   if (sprintStore.plannedMapContext?.mobs?.length) {
     const top = sprintStore.plannedMapContext.mobs[0];
     return { mobId: top.id ?? null, mobName: top.name ?? null };
@@ -515,11 +493,14 @@ function getChallengeMobContext() {
   return {};
 }
 
-function getEffectiveGuideLevel() {
-  return state.level ?? (Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(guideLevelInput.value) || HUD_CONFIG.defaultGuideLevel)));
+function getEffectiveGuideLevel(): number {
+  return (
+    state.level ??
+    Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(guideLevelInput.value) || HUD_CONFIG.defaultGuideLevel))
+  );
 }
 
-function renderChallenges() {
+function renderChallenges(): void {
   const lib = buildChallengeLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
   const weeklyCount = sprintStore.getWeeklySprintCount();
   activeChallengesCount.textContent = `${sprintStore.activeChallenges.length} / ${SPRINT_CONFIG.maxActiveChallenges} active`;
@@ -536,11 +517,7 @@ function renderChallenges() {
   }
 }
 
-/**
- * @param {number} effectiveActiveMs
- * @param {import("./types.js").MeasuredRates} rates
- */
-function renderActiveSprintAndChallenges(effectiveActiveMs, rates) {
+function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: MeasuredRates): void {
   const { sprintProgress, sprintJustCompleted, newlyCompletedChallenges } = sprintStore.evaluateAndSync(
     state,
     effectiveActiveMs,
@@ -577,7 +554,7 @@ function renderActiveSprintAndChallenges(effectiveActiveMs, rates) {
   renderChallenges();
 }
 
-function render() {
+function render(): void {
   const now = Date.now();
   const isGrinding = state.lastActiveTs !== null && now - state.lastActiveTs <= AUTO_PAUSE_IDLE_MS;
   if (isGrinding) {
@@ -655,8 +632,7 @@ function render() {
 }
 
 // --- Event Ingestion ---
-/** @param {import("./types.js").TelemetryEvent} ev */
-function handleEvent(ev) {
+function handleEvent(ev: TelemetryEvent): void {
   const res = sessionModel.applyEvent(ev, db);
   if (res.levelChanged || res.jobChanged) {
     syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
@@ -666,12 +642,10 @@ function handleEvent(ev) {
   if (res.splitUpdated && !viewHistory.classList.contains("hidden")) renderSplitsTable();
 }
 
-/** @param {string} rawJson */
-function handleServerMessage(rawJson) {
-  /** @type {any} */
-  let msg;
+function handleServerMessage(rawJson: string): void {
+  let msg: ServerMessage;
   try {
-    msg = JSON.parse(rawJson);
+    msg = JSON.parse(rawJson) as ServerMessage;
   } catch {
     return;
   }
@@ -684,11 +658,13 @@ function handleServerMessage(rawJson) {
     endpointStatusBadge.classList.add("online");
     return;
   }
-  if (msg.type === "init" && msg.data) {
-    const res = sessionModel.applyInit(msg.data);
-    syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
-    if (res.splitsMerged) renderSplitsTable();
-    render();
+  if (msg.type === "init") {
+    if (msg.data) {
+      const res = sessionModel.applyInit(msg.data);
+      syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
+      if (res.splitsMerged) renderSplitsTable();
+      render();
+    }
   } else if (msg.type === "events") {
     for (const ev of msg.events || []) handleEvent(ev);
     render();
@@ -698,7 +674,7 @@ function handleServerMessage(rawJson) {
   }
 }
 
-function renderGuide() {
+function renderGuide(): void {
   const charLv = Math.max(
     1,
     Math.min(MAX_CLASSIC_LEVEL, Number(guideLevelInput.value) || state.level || HUD_CONFIG.defaultGuideLevel)
@@ -714,8 +690,7 @@ function renderGuide() {
   });
 }
 
-/** @param {number | null} [liveActiveMs] */
-function renderSplitsTable(liveActiveMs = null) {
+function renderSplitsTable(liveActiveMs: number | null = null): void {
   splitsTableBody.innerHTML = renderSplitsHtml(state.mapSplits, db.maps, {
     mobsDb: db.mobs,
     minTimeSec: Math.max(0, Number(splitMinTimeInput.value) || 0),
@@ -728,7 +703,7 @@ function renderSplitsTable(liveActiveMs = null) {
 }
 
 // --- Sessions Planner Controller ---
-function populateSprintMobOptions() {
+function populateSprintMobOptions(): void {
   const prevVal = sprintMobSelect.value;
   sprintMobSelect.replaceChildren();
   const anyOpt = document.createElement("option");
@@ -736,15 +711,9 @@ function populateSprintMobOptions() {
   anyOpt.textContent = "Any monster";
   sprintMobSelect.append(anyOpt);
 
-  /** @type {Array<{ id: number, name: string }>} */
-  const mobs = [];
-  /** @type {Set<number>} */
-  const seen = new Set();
-  /**
-   * @param {number | null | undefined} id
-   * @param {string | undefined} name
-   */
-  const addMob = (id, name) => {
+  const mobs: Array<{ id: number; name: string }> = [];
+  const seen = new Set<number>();
+  const addMob = (id: number | null | undefined, name: string | undefined): void => {
     if (id == null || seen.has(Number(id))) return;
     seen.add(Number(id));
     mobs.push({ id: Number(id), name: name || `Mob #${id}` });
@@ -775,10 +744,9 @@ function populateSprintMobOptions() {
   }
 }
 
-/** @type {string | null} */
-let selectedTemplateId = SPRINT_TEMPLATES[0]?.id ?? null;
+let selectedTemplateId: string | null = SPRINT_TEMPLATES[0]?.id ?? null;
 
-function highlightSelectedTemplate() {
+function highlightSelectedTemplate(): void {
   for (const btn of sprintTemplatesRow.querySelectorAll("[data-template-id]")) {
     const active = selectedTemplateId !== null && btn.getAttribute("data-template-id") === selectedTemplateId;
     btn.classList.toggle("active", active);
@@ -786,8 +754,8 @@ function highlightSelectedTemplate() {
   }
 }
 
-function buildSprintDraftFromForm() {
-  const type = /** @type {import("./types.js").SprintGoalType} */ (sprintTypeSelect.value || "exp_pct");
+function buildSprintDraftFromForm(): TargetSprint {
+  const type = (sprintTypeSelect.value || "exp_pct") as SprintGoalType;
   const value = Math.max(1, Number(sprintValueInput.value) || 1);
   const mobId = type === "kills" && sprintMobSelect.value ? Number(sprintMobSelect.value) : null;
   const mobName = mobId != null ? sprintMobSelect.selectedOptions[0]?.textContent || db.mobs[mobId]?.name || null : null;
@@ -799,9 +767,9 @@ function buildSprintDraftFromForm() {
     value,
     level: getEffectiveGuideLevel(),
     totalExp: state.totalExp,
-    pace: /** @type {import("./types.js").SprintPace} */ (sprintPaceSelect.value || "balanced"),
-    compound: /** @type {import("./types.js").SprintCompoundRule} */ (sprintCompoundMode.value || "any"),
-    secondaryType: /** @type {"exp_pct" | "kills" | "mesos" | "drops"} */ (sprintSecondaryType.value || "exp_pct"),
+    pace: (sprintPaceSelect.value || "balanced") as SprintPace,
+    compound: (sprintCompoundMode.value || "any") as SprintCompoundRule,
+    secondaryType: (sprintSecondaryType.value || "exp_pct") as SecondaryGoalType,
     secondaryValue: Math.max(1, Number(sprintSecondaryValue.value) || 3),
     mobId,
     mobName,
@@ -810,7 +778,7 @@ function buildSprintDraftFromForm() {
   });
 }
 
-function resolveEstimateRates() {
+function resolveEstimateRates(): MeasuredRates {
   const live = sessionModel.computeMeasuredRates();
   if (live.xph || live.kpm || live.mph || live.dpm) return live;
   const targetMapId = sprintStore.plannedMapContext?.mapId ?? state.mapId ?? null;
@@ -821,8 +789,8 @@ function resolveEstimateRates() {
   return {};
 }
 
-function updateSprintCalculator() {
-  const type = sprintTypeSelect.value || "exp_pct";
+function updateSprintCalculator(): void {
+  const type = (sprintTypeSelect.value || "exp_pct") as SprintGoalType;
   sprintValueLabel.textContent = SPRINT_TYPE_LABELS[type] || "TARGET VALUE";
   sprintMobField.classList.toggle("hidden", type !== "kills");
   sprintMixRow.classList.toggle("hidden", type !== "mix");
@@ -846,7 +814,7 @@ function updateSprintCalculator() {
   sprintCalcEstimateEl.append(line1, line2);
 }
 
-function renderSessionsPlanner() {
+function renderSessionsPlanner(): void {
   if (sprintTemplatesRow.children.length === 0) {
     for (const tpl of SPRINT_TEMPLATES) {
       const btn = document.createElement("button");
@@ -882,8 +850,7 @@ function renderSessionsPlanner() {
   updateSprintCalculator();
 }
 
-/** @param {import("./types.js").TargetSprint} sprint */
-function launchTargetSprint(sprint) {
+function launchTargetSprint(sprint: TargetSprint): void {
   softResetSprint();
   sprintStore.startSprint(sprint);
   toastView.show("🎯 Target Sprint Started", sprint.title);
@@ -893,8 +860,7 @@ function launchTargetSprint(sprint) {
 }
 
 // --- Navigation & UI Event Wiring ---
-/** @type {Array<[HTMLElement, HTMLElement, string]>} */
-const TAB_ROUTES = [
+const TAB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, TabRoute]> = [
   [tabHud, viewHud, "hud"],
   [tabSessions, viewSessions, "sessions"],
   [tabChallenges, viewChallenges, "challenges"],
@@ -903,8 +869,7 @@ const TAB_ROUTES = [
   [tabSetup, viewSetup, "setup"],
 ];
 
-/** @param {string} tabName */
-function switchTab(tabName) {
+function switchTab(tabName: TabRoute): void {
   for (const [btn, view, key] of TAB_ROUTES) {
     const active = key === tabName;
     btn.classList.toggle("active", active);
@@ -922,7 +887,7 @@ tabChallenges.addEventListener("click", () => switchTab("challenges"));
 tabGuide.addEventListener("click", () => switchTab("guide"));
 tabHistory.addEventListener("click", () => switchTab("history"));
 tabSetup.addEventListener("click", () => switchTab("setup"));
-pipBtn.addEventListener("click", () => pipOverlay.toggle(render));
+pipBtn.addEventListener("click", () => void pipOverlay.toggle(render));
 
 hudPlanSprintBtn.addEventListener("click", () => switchTab("sessions"));
 hudManageChallengesBtn.addEventListener("click", () => switchTab("challenges"));
@@ -959,7 +924,7 @@ for (const ctrl of [
   sprintSecondaryType,
   sprintSecondaryValue,
 ]) {
-  const onManualEdit = () => {
+  const onManualEdit = (): void => {
     selectedTemplateId = null;
     highlightSelectedTemplate();
     updateSprintCalculator();
@@ -1022,8 +987,7 @@ challengesLibraryList.addEventListener("click", (ev) => {
 });
 
 // --- Challenges Drag & Drop (Board <-> Library) ---
-/** @type {{ id: string, source: "active" | "library" } | null} */
-let draggedChallenge = null;
+let draggedChallenge: { id: string; source: "active" | "library" } | null = null;
 
 viewChallenges.addEventListener("dragstart", (ev) => {
   const target = ev.target instanceof Element ? ev.target : null;
@@ -1047,13 +1011,11 @@ viewChallenges.addEventListener("dragend", () => {
   }
 });
 
-/**
- * Wires a drop zone to accept challenges dragged from the opposite zone.
- * @param {HTMLElement} zoneEl
- * @param {"active" | "library"} expectedSource
- * @param {(id: string) => void} onDropId
- */
-function wireChallengeDropZone(zoneEl, expectedSource, onDropId) {
+function wireChallengeDropZone(
+  zoneEl: HTMLElement,
+  expectedSource: "active" | "library",
+  onDropId: (id: string) => void
+): void {
   zoneEl.addEventListener("dragover", (ev) => {
     if (!draggedChallenge || draggedChallenge.source !== expectedSource) return;
     ev.preventDefault();
@@ -1106,7 +1068,7 @@ splitSortSelect.addEventListener("change", () => renderSplitsTable());
 splitSearchInput.addEventListener("input", () => renderSplitsTable());
 splitOnlyKillsCheck.addEventListener("change", () => renderSplitsTable());
 
-function softResetSprint() {
+function softResetSprint(): void {
   sessionModel.softReset();
   sprintStore.resetForNewSprint();
   feedView.clear();
@@ -1133,37 +1095,34 @@ clearSplitsBtn.addEventListener("click", () => {
 
 dbSourceSelect.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.db, dbSourceSelect.value || DEFAULT_DB);
-  loadCatalog();
+  void loadCatalog();
 });
 
 connectBtn.addEventListener("click", () => {
-  if (Object.keys(db.mobs).length === 0) loadCatalog();
+  if (Object.keys(db.mobs).length === 0) void loadCatalog();
   connectToEndpoint();
 });
 
-requireEl("resetBtn").addEventListener("click", () => {
+getEl("resetBtn").addEventListener("click", () => {
   sessionModel.hardReset();
-  if (codecEngine.decoder && typeof codecEngine.decoder.reset === "function") {
-    codecEngine.decoder.reset();
-  }
+  codecLoader.reset();
   feedView.clear();
   mapLine.textContent = endpointClient.isOpen() ? "Connected — waiting for WireGuard game traffic..." : "Not connected";
   render();
 });
 
 // --- Wake Lock ---
-/** @type {WakeLockSentinel | null} */
-let wakeLock = null;
+let wakeLock: WakeLockSentinel | null = null;
 let wakeWanted = localStorage.getItem(STORAGE_KEYS.wake) === "1";
 
-function updateWakeUi() {
+function updateWakeUi(): void {
   const active = wakeLock !== null;
   wakeBtn.classList.toggle("active", active);
   wakeBtn.setAttribute("aria-pressed", String(active));
   wakeBtn.textContent = active ? "☀ Awake" : "☀ Wake";
 }
 
-async function requestWakeLock() {
+async function requestWakeLock(): Promise<void> {
   if (!("wakeLock" in navigator)) {
     wakeBtn.disabled = true;
     wakeBtn.title = "Screen Wake Lock unsupported in this browser";
@@ -1181,7 +1140,7 @@ async function requestWakeLock() {
   updateWakeUi();
 }
 
-async function releaseWakeLock() {
+async function releaseWakeLock(): Promise<void> {
   if (wakeLock) {
     try {
       await wakeLock.release();
@@ -1195,7 +1154,7 @@ if (!("wakeLock" in navigator)) {
   wakeBtn.disabled = true;
   wakeBtn.title = "Screen Wake Lock unsupported in this browser";
 } else if (wakeWanted) {
-  requestWakeLock();
+  void requestWakeLock();
 }
 
 wakeBtn.addEventListener("click", async () => {
@@ -1211,7 +1170,7 @@ wakeBtn.addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && wakeWanted && !wakeLock) requestWakeLock();
+  if (document.visibilityState === "visible" && wakeWanted && !wakeLock) void requestWakeLock();
 });
 
 // --- Boot ---
@@ -1219,11 +1178,11 @@ setInterval(() => {
   if (state.startTs || state.rawChunksReceived > 0) render();
 }, HUD_CONFIG.renderIntervalMs);
 
-setInterval(refreshEndpointStatus, ENDPOINT_CONFIG.probeIntervalMs);
+setInterval(() => void refreshEndpointStatus(), ENDPOINT_CONFIG.probeIntervalMs);
 
 renderSessionsPlanner();
 renderChallenges();
-initCodec();
-loadCatalog();
-refreshEndpointStatus();
+void initCodec();
+void loadCatalog();
+void refreshEndpointStatus();
 if (endpointInput.value.trim()) connectToEndpoint();

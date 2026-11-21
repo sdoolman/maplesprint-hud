@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters } from "../web/js/catalog.js";
+import { CodecLoader, isCodecModule } from "../web/js/codec-loader.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel } from "../web/js/constants.js";
 import { fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
@@ -26,11 +27,15 @@ import {
 } from "../web/js/sprints.js";
 
 const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+const srcDir = path.join(rootDir, "src");
 const webDir = path.join(rootDir, "web");
 const html = readFileSync(path.join(webDir, "index.html"), "utf8");
 const css = readFileSync(path.join(webDir, "css/style.css"), "utf8");
 const mainJs = readFileSync(path.join(webDir, "js/main.js"), "utf8");
 const sessionModelJs = readFileSync(path.join(webDir, "js/session-model.js"), "utf8");
+const tsFiles = readdirSync(srcDir)
+  .filter((f) => f.endsWith(".ts"))
+  .map((f) => path.join(srcDir, f));
 const jsFiles = readdirSync(path.join(webDir, "js"))
   .filter((f) => f.endsWith(".js"))
   .map((f) => path.join(webDir, "js", f));
@@ -49,11 +54,11 @@ test("index.html uses cache-busted css/style.css and js/main.js module", () => {
   assert.equal(cssMatch[1], jsMatch[1], "css/style.css and js/main.js cache-buster versions should match");
 });
 
-test("all requireEl() IDs exist uniquely in index.html", () => {
+test("all getEl()/requireEl() IDs exist uniquely in index.html", () => {
   const htmlIds = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(htmlIds).size, htmlIds.length, "Duplicate element IDs found in index.html");
-  const requiredIds = [...mainJs.matchAll(/requireEl\("([^"]+)"\)/g)].map((m) => m[1]);
-  assert.ok(requiredIds.length > 0, "Expected requireEl() calls in js/main.js");
+  const requiredIds = [...mainJs.matchAll(/(?:getEl|requireEl)\("([^"]+)"\)/g)].map((m) => m[1]);
+  assert.ok(requiredIds.length > 0, "Expected getEl() calls in compiled js/main.js");
   for (const id of requiredIds) {
     assert.ok(htmlIds.includes(id), `Missing #${id} in index.html`);
   }
@@ -177,7 +182,13 @@ test("public repo contains zero codec files, static ICO resource exists, safe UR
   const mainGo = readFileSync(path.join(rootDir, "relay/main.go"), "utf8");
   const packetGo = readFileSync(path.join(rootDir, "relay/packet.go"), "utf8");
   const trayWinGo = readFileSync(path.join(rootDir, "relay/tray_windows.go"), "utf8");
-  const allCode = [...jsFiles.map((f) => readFileSync(f, "utf8")), mainGo, packetGo, trayWinGo].join("\n");
+  const allCode = [
+    ...tsFiles.map((f) => readFileSync(f, "utf8")),
+    ...jsFiles.map((f) => readFileSync(f, "utf8")),
+    mainGo,
+    packetGo,
+    trayWinGo,
+  ].join("\n");
 
   for (const forbidden of [
     "0x007e", "0x008b", "0x01a9", "0x02a8", "0x02a9", "0x02aa",
@@ -323,8 +334,8 @@ test("guide scoring, filtering, sorting, recordedRateForMap, and empty states wo
 });
 
 test("mob_kill and map-wide mob_damage do not pollute kills, lastMobId, feed, or active timer", () => {
-  const mobKillMatch = sessionModelJs.match(/if \(ev\.type === "mob_kill"\)\s*\{([\s\S]*?)return \{/);
-  assert.ok(mobKillMatch, "Expected mob_kill branch in web/js/session-model.js");
+  const mobKillMatch = sessionModelJs.match(/case "mob_kill":\s*\{([\s\S]*?)return \{/);
+  assert.ok(mobKillMatch, "Expected mob_kill case in compiled web/js/session-model.js");
   const body = mobKillMatch[1];
   assert.ok(!body.includes("recordActiveTime"), "mob_kill must not call recordActiveTime for other players' kills");
   assert.ok(!body.includes("lastMobId"), "mob_kill must not update lastMobId before exp_gain");
@@ -754,4 +765,18 @@ test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekl
   assert.equal(reloaded.activeChallenges.length, 0);
   const afterClear = new SprintStore({ storage, initialLevel: 25 });
   assert.equal(afterClear.activeChallenges.length, 0, "Cleared board must stay empty after reload");
+});
+
+test("CodecLoader & isCodecModule validate dynamic codec boundary safely", async () => {
+  assert.equal(isCodecModule(null), false);
+  assert.equal(isCodecModule({}), false);
+  assert.equal(isCodecModule({ MapleDecoder: 123 }), false);
+  assert.equal(isCodecModule({ MapleDecoder: class {} }), true);
+
+  const loader = new CodecLoader();
+  assert.equal(loader.state.ready, false);
+  assert.deepEqual(loader.feedChunk("f", 1, new Uint8Array([1, 2])), []);
+  const res = await loader.load(["file:///nonexistent/codec-does-not-exist.mjs"]);
+  assert.equal(res.ready, false);
+  assert.equal(res.statusLabel, "Standby");
 });

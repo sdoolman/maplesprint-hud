@@ -1,7 +1,5 @@
-// @ts-check
-"use strict";
-
 import { escapeHtml, formatCompact, formatDuration } from "./constants.js";
+import type { GuideMapEntry, GuideMapMob, MapRecord, MapSplit, MobKillTally, MobRecord } from "./types.js";
 
 const MEOWDB_MAP_BASE = "https://meowdb.com/msclassic/maps/";
 const HENESYS_MAP_BASE = "https://henesys.gg/maps/";
@@ -35,18 +33,45 @@ export const GUIDE_CONFIG = Object.freeze({
   warriorMinSpawns: 15,
   rangedBonusPts: 10,
   rangedMaxHpPerExp: 10,
-  highlightDensityMobsPerMPx: 10,
+  highlightDensityMobsPerMPx: 12,
   highlightDensitySpawns: 20,
 });
 
-/** @param {Array<any>} splits @param {number} mapId @returns {number} */
-export function recordedRateForMap(splits, mapId) {
+export type GuideTagTone = "pos" | "info" | "gold" | "warn" | "neutral";
+
+export interface GuideTag {
+  label: string;
+  tone: GuideTagTone;
+}
+
+export interface MapScoreParts {
+  levelFit: number;
+  efficiency: number;
+  density: number;
+  classBonus: number;
+  distFromIdeal: number;
+}
+
+export interface MapScoreResult {
+  lvDiff: number;
+  score: number;
+  avgHpPerExp: number;
+  expPer100Hp: number;
+  reasonSummary: string;
+  affinityTags: string[];
+  tags: GuideTag[];
+  parts: MapScoreParts;
+}
+
+type RankedGuideEntry = GuideMapEntry & MapScoreResult & { recordedXph: number };
+
+export function recordedRateForMap(mapSplits: readonly MapSplit[], mapId: number): number {
   let totalExp = 0;
   let totalMs = 0;
-  for (const s of splits) {
-    if (s.map_id === mapId && s.exp_gained > 0 && s.active_ms >= GUIDE_CONFIG.minRecordedMs) {
-      totalExp += s.exp_gained;
-      totalMs += s.active_ms;
+  for (const s of mapSplits) {
+    if (s.map_id === mapId && (s.active_ms || 0) >= GUIDE_CONFIG.minRecordedMs) {
+      totalExp += s.exp_gained || 0;
+      totalMs += s.active_ms || 0;
     }
   }
   if (totalMs < GUIDE_CONFIG.minRecordedMs) return 0;
@@ -56,12 +81,13 @@ export function recordedRateForMap(splits, mapId) {
 /**
  * Evaluates a map against configurable, bounded 0-100 suitability criteria defined in GUIDE_CONFIG.
  * Uses inverse HP/EXP efficiency (lower is better), spatial surface-area density, and dominant/resistant elemental synergy.
- * @param {any} mapEntry
- * @param {number} charLv
- * @param {string} jobFilter
- * @param {typeof GUIDE_CONFIG} [cfg]
  */
-export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
+export function scoreMap(
+  mapEntry: GuideMapEntry,
+  charLv: number,
+  jobFilter: string,
+  cfg: typeof GUIDE_CONFIG = GUIDE_CONFIG
+): MapScoreResult {
   const lvDiff = mapEntry.avgLevel - charLv;
   const distFromIdeal = Math.max(0, Math.abs(lvDiff - cfg.idealLevelOffset) - cfg.idealLevelGrace);
   const levelFit = Math.max(0, Math.round(cfg.maxLevelFitPts - distFromIdeal * cfg.levelFitStepPenalty));
@@ -69,7 +95,7 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   const avgHpPerExp =
     typeof mapEntry.avgHpPerExp === "number" && mapEntry.avgHpPerExp > 0
       ? mapEntry.avgHpPerExp
-      : mapEntry.avgRatio > 0
+      : mapEntry.avgRatio && mapEntry.avgRatio > 0
       ? Number((1 / mapEntry.avgRatio).toFixed(2))
       : 30;
   const efficiency = Math.min(
@@ -80,16 +106,15 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   );
 
   const hasSpatial = typeof mapEntry.spatialDensity === "number" && mapEntry.spatialDensity > 0;
+  const spatialDensity = mapEntry.spatialDensity ?? 0;
   const effectiveMobs = mapEntry.effectiveMobs || mapEntry.totalSpawns || 0;
   const density = hasSpatial
-    ? Math.min(cfg.maxDensityPts, Math.round(Math.sqrt(mapEntry.spatialDensity / cfg.targetDensityMobsPerMPx) * cfg.maxDensityPts))
+    ? Math.min(cfg.maxDensityPts, Math.round(Math.sqrt(spatialDensity / cfg.targetDensityMobsPerMPx) * cfg.maxDensityPts))
     : Math.min(cfg.maxDensityPts, Math.round(Math.sqrt(effectiveMobs / cfg.fallbackDensitySpawns) * cfg.maxDensityPts));
 
   let classBonus = 0;
-  /** @type {Array<{ label: string, tone: "pos" | "info" | "gold" | "warn" | "neutral" }>} */
-  const tags = [];
-  /** @param {string} label @param {"pos" | "info" | "gold" | "warn" | "neutral"} tone */
-  const addTag = (label, tone) => {
+  const tags: GuideTag[] = [];
+  const addTag = (label: string, tone: GuideTagTone): void => {
     if (!tags.some((t) => t.label === label)) tags.push({ label, tone });
   };
 
@@ -122,7 +147,11 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   } else if (jobFilter === "magician") {
     const anyResist = Boolean(mapEntry.hasFpResist && mapEntry.hasIlResist);
     const anyWeak = Boolean(
-      mapEntry.dominantFpWeak || mapEntry.dominantIlWeak || mapEntry.hasFireWeak || mapEntry.hasIceWeak || mapEntry.hasLightningWeak
+      mapEntry.dominantFpWeak ||
+        mapEntry.dominantIlWeak ||
+        mapEntry.hasFireWeak ||
+        mapEntry.hasIceWeak ||
+        mapEntry.hasLightningWeak
     );
     if (anyResist) {
       classBonus = cfg.mageResistPts;
@@ -133,7 +162,7 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
     }
   } else if (jobFilter === "warrior") {
     const highDensity = hasSpatial
-      ? mapEntry.spatialDensity >= cfg.warriorMinDensity
+      ? spatialDensity >= cfg.warriorMinDensity
       : effectiveMobs >= cfg.warriorMinSpawns;
     if (highDensity) {
       classBonus = cfg.warriorBonusPts;
@@ -147,28 +176,29 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   } else {
     if (mapEntry.dominantHolyWeak ?? mapEntry.hasUndead) addTag("Undead / Holy", "info");
     else if (mapEntry.dominantFpWeak ?? mapEntry.hasFireWeak) addTag("Fire / Poison Weak", "info");
-    else if (mapEntry.dominantIlWeak ?? (mapEntry.hasIceWeak || mapEntry.hasLightningWeak)) addTag("Ice / Lightning Weak", "info");
+    else if (mapEntry.dominantIlWeak ?? (mapEntry.hasIceWeak || mapEntry.hasLightningWeak)) {
+      addTag("Ice / Lightning Weak", "info");
+    }
   }
 
-  // Universal gameplay badges (AoE, efficiency, layout, purity, sweet spot, boss)
-  const isDense = hasSpatial ? mapEntry.spatialDensity >= 18 : effectiveMobs >= 24;
-  const isAoE = hasSpatial ? mapEntry.spatialDensity >= 12 && effectiveMobs >= 14 : effectiveMobs >= 20;
+  const isDense = hasSpatial ? spatialDensity >= 18 : effectiveMobs >= 24;
+  const isAoE = hasSpatial ? spatialDensity >= 12 && effectiveMobs >= 14 : effectiveMobs >= 20;
   if (avgHpPerExp <= 7.5) addTag("Top HP/EXP", "gold");
   else if (avgHpPerExp <= 9.5) addTag("Fast EXP/HP", "pos");
   else if (avgHpPerExp >= 18) addTag("Tanky Mobs", "warn");
 
   if (isDense) addTag("Compact Map", "info");
   else if (isAoE) addTag("High Spawn AoE", "pos");
-  else if (hasSpatial && mapEntry.spatialDensity < 4) addTag("Sprawling", "warn");
+  else if (hasSpatial && spatialDensity < 4) addTag("Sprawling", "warn");
 
   if (Array.isArray(mapEntry.mobs) && mapEntry.mobs.length === 1) addTag("Pure 1-Mob", "info");
   if (Math.abs(lvDiff) <= 1) addTag("Sweet Spot Lv", "neutral");
   if (mapEntry.hasBoss) addTag("Boss Spawn", "warn");
 
-  const reasons = [];
+  const reasons: string[] = [];
   if (avgHpPerExp <= 10) reasons.push(`Strong HP/EXP (${avgHpPerExp})`);
   else reasons.push(`${avgHpPerExp} HP/EXP`);
-  if (hasSpatial) reasons.push(`${mapEntry.spatialDensity} mobs/Mpx²`);
+  if (hasSpatial) reasons.push(`${spatialDensity} mobs/Mpx²`);
   else reasons.push(`${effectiveMobs} spawns`);
   if (mapEntry.dominantMob?.name) reasons.push(`Main: ${mapEntry.dominantMob.name}`);
 
@@ -185,23 +215,14 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
   };
 }
 
-/**
- * @param {any} m
- * @param {number} charLv
- * @param {string} query
- */
-function matchesGuideFilter(m, charLv, query) {
+function matchesGuideFilter(m: GuideMapEntry, charLv: number, query: string): boolean {
   const lvDiff = m.avgLevel - charLv;
   if (!query) return lvDiff >= GUIDE_CONFIG.minLevelDelta && lvDiff <= GUIDE_CONFIG.maxLevelDelta;
-  const hay = `${m.name} ${m.street} ${m.mobs.map((/** @type {any} */ x) => x.name).join(" ")}`.toLowerCase();
+  const hay = `${m.name} ${m.street} ${m.mobs.map((x) => x.name).join(" ")}`.toLowerCase();
   return hay.includes(query);
 }
 
-/**
- * @param {Array<any>} entries
- * @param {string} sortBy
- */
-function sortGuideEntries(entries, sortBy) {
+function sortGuideEntries(entries: RankedGuideEntry[], sortBy: string): void {
   entries.sort((a, b) => {
     if (sortBy === "recorded") return b.recordedXph - a.recordedXph || b.score - a.score;
     if (sortBy === "exp") return b.avgExp - a.avgExp;
@@ -211,19 +232,19 @@ function sortGuideEntries(entries, sortBy) {
   });
 }
 
-/** @param {any} mob */
-function formatElemBadges(mob) {
-  const parts = [];
+function formatElemBadges(mob: GuideMapMob): string {
+  const parts: string[] = [];
   if (mob.undead) parts.push(`<span class="el-tag pos">Undead</span>`);
   for (const [el, eff] of Object.entries(mob.elements || {})) {
     if (eff === "Weak") parts.push(`<span class="el-tag pos">${escapeHtml(el)} Weak</span>`);
-    else if (eff === "Strong" || eff === "Immune") parts.push(`<span class="el-tag warn">${escapeHtml(el)} ${escapeHtml(eff)}</span>`);
+    else if (eff === "Strong" || eff === "Immune") {
+      parts.push(`<span class="el-tag warn">${escapeHtml(el)} ${escapeHtml(eff)}</span>`);
+    }
   }
   return parts.length > 0 ? parts.join(" ") : `<span class="muted">—</span>`;
 }
 
-/** @param {Array<any>} mobs */
-function buildMobTableHtml(mobs) {
+function buildMobTableHtml(mobs: readonly GuideMapMob[]): string {
   const rows = mobs
     .map((mob) => {
       const hpExp = mob.hpPerExp ?? (mob.exp > 0 ? Number((mob.hp / mob.exp).toFixed(2)) : "—");
@@ -256,8 +277,7 @@ function buildMobTableHtml(mobs) {
   </div>`;
 }
 
-/** @param {any} entry */
-function buildScoreBreakdownHtml(entry) {
+function buildScoreBreakdownHtml(entry: RankedGuideEntry): string {
   const p = entry.parts;
   const diffStr = entry.lvDiff > 0 ? `+${entry.lvDiff}` : `${entry.lvDiff}`;
   const spatialLine =
@@ -272,28 +292,20 @@ function buildScoreBreakdownHtml(entry) {
   </div>`;
 }
 
-/**
- * @param {number} mapId
- * @param {string} safeMapName
- * @param {boolean} [shortHenesysLabel]
- */
-function buildMapLinksHtml(mapId, safeMapName, shortHenesysLabel = false) {
+function buildMapLinksHtml(mapId: number, safeMapName: string, shortHenesysLabel = false): string {
   const meowUrl = `${MEOWDB_MAP_BASE}${String(mapId).padStart(9, "0")}`;
   const henesysUrl = `${HENESYS_MAP_BASE}${mapId}`;
   const henesysLabel = shortHenesysLabel ? "Henesys ↗" : "Henesys.gg ↗";
   return `<a class="hs-link" href="${meowUrl}" target="_blank" rel="noopener noreferrer" title="View ${safeMapName} on MeowDB">MeowDB ↗</a> <a class="hs-link" href="${henesysUrl}" target="_blank" rel="noopener noreferrer" title="View ${safeMapName} on Henesys.gg">${henesysLabel}</a>`;
 }
 
-/**
- * @param {any} entry
- * @param {number} rankIndex
- */
-function buildGuideCardHtml(entry, rankIndex) {
+function buildGuideCardHtml(entry: RankedGuideEntry, rankIndex: number): string {
+  const mapId = entry.mapId ?? entry.id ?? 0;
   const diffLabel = entry.lvDiff > 0 ? `+${entry.lvDiff}` : `${entry.lvDiff}`;
   const safeName = escapeHtml(entry.name);
   const topTags = (entry.tags || []).slice(0, 3);
   const pillsHtml = topTags
-    .map((/** @type {{ label: string, tone: string }} */ t) => `<span class="guide-pill ${t.tone}">${escapeHtml(t.label)}</span>`)
+    .map((t) => `<span class="guide-pill ${t.tone}">${escapeHtml(t.label)}</span>`)
     .join("");
   const recBadge =
     entry.recordedXph > 0
@@ -324,30 +336,47 @@ function buildGuideCardHtml(entry, rankIndex) {
       ${buildScoreBreakdownHtml(entry)}
       ${buildMobTableHtml(entry.mobs)}
       <div class="guide-details-footer">
-        <span class="muted small">Map #${entry.mapId}</span>
+        <span class="muted small">Map #${mapId}</span>
         <div class="guide-links">
-          <button class="plan-sprint-btn" type="button" data-plan-map-id="${entry.mapId}">🎯 Plan Sprint Here</button>
-          ${buildMapLinksHtml(entry.mapId, safeName)}
+          <button class="plan-sprint-btn" type="button" data-plan-map-id="${mapId}">🎯 Plan Sprint Here</button>
+          ${buildMapLinksHtml(mapId, safeName)}
         </div>
       </div>
     </div>
   </details>`;
 }
 
-/** @param {any} opts */
-export function renderGuideHtml({ loaded, guideMaps, mapSplits, charLv, jobFilter, sortBy, query }) {
+export interface RenderGuideOptions {
+  loaded: boolean;
+  guideMaps: readonly GuideMapEntry[];
+  mapSplits: readonly MapSplit[];
+  charLv: number;
+  jobFilter: string;
+  sortBy: string;
+  query: string;
+}
+
+export function renderGuideHtml({
+  loaded,
+  guideMaps,
+  mapSplits,
+  charLv,
+  jobFilter,
+  sortBy,
+  query,
+}: RenderGuideOptions): string {
   if (!loaded || guideMaps.length === 0) {
     return `<div class="guide-empty">Loading OSMS map &amp; monster catalog…</div>`;
   }
 
   const normalizedQuery = (query || "").trim().toLowerCase();
-  const ranked = [];
+  const ranked: RankedGuideEntry[] = [];
   for (const m of guideMaps) {
     if (!matchesGuideFilter(m, charLv, normalizedQuery)) continue;
     ranked.push({
       ...m,
       ...scoreMap(m, charLv, jobFilter),
-      recordedXph: recordedRateForMap(mapSplits, m.mapId),
+      recordedXph: recordedRateForMap(mapSplits, m.mapId ?? m.id ?? 0),
     });
   }
   sortGuideEntries(ranked, sortBy);
@@ -359,11 +388,10 @@ export function renderGuideHtml({ loaded, guideMaps, mapSplits, charLv, jobFilte
   return top.map((m, idx) => buildGuideCardHtml(m, idx)).join("");
 }
 
-/**
- * @param {Record<number, import("./types.js").MobKillTally> | null | undefined} killsByMob
- * @param {Record<number, { name?: string }> | null | undefined} mobsDb
- */
-function formatSplitMobsHtml(killsByMob, mobsDb) {
+function formatSplitMobsHtml(
+  killsByMob: Record<number, MobKillTally> | null | undefined,
+  mobsDb: Record<number, Pick<MobRecord, "name">> | null | undefined
+): string {
   if (!killsByMob || typeof killsByMob !== "object") return `<span class="muted">—</span>`;
   const entries = Object.entries(killsByMob)
     .map(([id, info]) => ({ id: Number(id), count: Number(info?.count ?? info) || 0 }))
@@ -380,13 +408,22 @@ function formatSplitMobsHtml(killsByMob, mobsDb) {
     .join(" ");
 }
 
-/**
- * Renders Map Splits history table rows safely with optional live active projection, filtering, and sorting.
- * @param {Array<any>} mapSplits
- * @param {Record<number, any>} mapsDb
- * @param {any} [opts]
- */
-export function renderSplitsHtml(mapSplits, mapsDb, opts = {}) {
+export interface RenderSplitsOptions {
+  mobsDb?: Record<number, Pick<MobRecord, "name">>;
+  minTimeSec?: number;
+  onlyKills?: boolean;
+  onlyExp?: boolean;
+  query?: string;
+  sortBy?: string;
+  activeStartedTs?: number | null;
+  liveActiveMs?: number | null;
+}
+
+export function renderSplitsHtml(
+  mapSplits: readonly MapSplit[],
+  mapsDb: Record<number, Pick<MapRecord, "name" | "street">>,
+  opts: RenderSplitsOptions = {}
+): string {
   const {
     mobsDb = {},
     minTimeSec = 0,
@@ -396,17 +433,29 @@ export function renderSplitsHtml(mapSplits, mapsDb, opts = {}) {
     sortBy = "recent",
     activeStartedTs = null,
     liveActiveMs = null,
-  } = opts || {};
+  } = opts;
 
   const q = String(query || "").trim().toLowerCase();
   const minMs = Math.max(0, Number(minTimeSec) || 0) * 1000;
 
-  const enriched = [];
+  const enriched: Array<{
+    s: MapSplit;
+    isLive: boolean;
+    activeMs: number;
+    xph: number;
+    mapName: string;
+    label: string;
+  }> = [];
+
   for (const s of mapSplits) {
     if (s.exp_gained <= 0 && s.kills <= 0 && s.map_id == null) continue;
     const isLive = activeStartedTs !== null && s.started_ts === activeStartedTs;
-    const activeMs = isLive && typeof liveActiveMs === "number" ? Math.max(s.active_ms || 0, liveActiveMs) : s.active_ms || 0;
-    const xph = activeMs >= GUIDE_CONFIG.minSplitXphMs ? Math.round(((s.exp_gained || 0) * GUIDE_CONFIG.msPerHour) / activeMs) : 0;
+    const activeMs =
+      isLive && typeof liveActiveMs === "number" ? Math.max(s.active_ms || 0, liveActiveMs) : s.active_ms || 0;
+    const xph =
+      activeMs >= GUIDE_CONFIG.minSplitXphMs
+        ? Math.round(((s.exp_gained || 0) * GUIDE_CONFIG.msPerHour) / activeMs)
+        : 0;
     const m = mapsDb[s.map_id];
     const mapName = m ? m.name : `Map #${s.map_id}`;
     const label = m ? (m.street ? `${m.name} (${m.street})` : m.name) : `Map #${s.map_id}`;

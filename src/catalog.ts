@@ -1,19 +1,57 @@
-// @ts-check
-"use strict";
+import type { GuideMapEntry, GuideMapMob, ItemRecord, MapRecord, MobPosition, MobRecord } from "./types.js";
 
-/** @param {any} mob */
-function extractElements(mob) {
-  /** @type {Record<string, string>} */
-  const out = {};
+const SPATIAL_PAD_X = 200;
+const SPATIAL_PAD_Y = 150;
+const MIN_AREA_MPX = 0.1;
+const RESIST_SHARE_THRESHOLD = 0.2;
+
+interface RawMobLike {
+  id?: number;
+  name?: string;
+  level?: number;
+  exp?: number;
+  hp?: number;
+  max_hp?: number;
+  undead?: unknown;
+  boss?: unknown;
+  elements?: Record<string, unknown>;
+  elemAttr?: unknown;
+  elem_attr?: unknown;
+  maps?: Array<{ id: number; name?: string; count?: number }>;
+}
+
+interface RawMapLike {
+  id?: number;
+  name?: string;
+  street?: string;
+  street_name?: string;
+  isTown?: unknown;
+  is_town?: unknown;
+  mobCapacity?: unknown;
+  mob_capacity?: unknown;
+  mobPositions?: MobPosition[];
+  mob_positions?: MobPosition[];
+  spawns?: Array<{ id: number; count: number }>;
+}
+
+interface RawItemLike {
+  id?: number;
+  name?: string;
+  category?: string;
+  price?: number | null;
+  stats?: { price?: number | null };
+}
+
+function extractElements(mob: RawMobLike | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
   if (mob?.elements && typeof mob.elements === "object") {
     for (const [k, v] of Object.entries(mob.elements)) {
       if (typeof v === "string") out[k] = v;
     }
     return out;
   }
-  // Support WZ elemAttr codes: 1 = Immune, 2 = Strong (resist), 3 = Weak
   const wzAttr = String(mob?.elemAttr || mob?.elem_attr || "");
-  const map = [
+  const map: ReadonlyArray<[string, string]> = [
     ["H", "Holy"],
     ["F", "Fire"],
     ["I", "Ice"],
@@ -28,15 +66,15 @@ function extractElements(mob) {
   return out;
 }
 
-/** @param {any} mapsData */
-export function normalizeMaps(mapsData) {
-  /** @type {Record<number, { name: string, street: string, isTown?: boolean, mobCapacity?: number, mobPositions?: Array<{ id: number, x: number, y: number }>, spawns: Array<{ id: number, count: number }> }>} */
-  const maps = {};
-  if (Array.isArray(mapsData?.regions)) {
-    for (const reg of mapsData.regions) {
+export function normalizeMaps(mapsData: unknown): Record<number, MapRecord> {
+  const maps: Record<number, MapRecord> = {};
+  const data = mapsData as { regions?: Array<{ region?: string; maps?: RawMapLike[] }> } | Record<string, RawMapLike> | null;
+  if (data && "regions" in data && Array.isArray(data.regions)) {
+    for (const reg of data.regions) {
       for (const m of reg.maps || []) {
+        if (m.id == null) continue;
         maps[m.id] = {
-          name: m.name,
+          name: m.name || `Map #${m.id}`,
           street: m.street_name || reg.region || "",
           isTown: Boolean(m.is_town),
           mobCapacity: Number(m.mob_capacity) || 0,
@@ -48,31 +86,33 @@ export function normalizeMaps(mapsData) {
     return maps;
   }
 
-  for (const [id, m] of Object.entries(mapsData || {})) {
-    if (m && typeof m === "object") {
+  for (const [id, raw] of Object.entries((data as Record<string, RawMapLike>) || {})) {
+    if (raw && typeof raw === "object") {
       maps[Number(id)] = {
-        name: m.name || `Map #${id}`,
-        street: m.street || m.street_name || "",
-        isTown: Boolean(m.isTown || m.is_town),
-        mobCapacity: Number(m.mobCapacity || m.mob_capacity) || 0,
-        mobPositions: Array.isArray(m.mobPositions || m.mob_positions) ? (m.mobPositions || m.mob_positions) : [],
-        spawns: Array.isArray(m.spawns) ? m.spawns : [],
+        name: raw.name || `Map #${id}`,
+        street: raw.street || raw.street_name || "",
+        isTown: Boolean(raw.isTown || raw.is_town),
+        mobCapacity: Number(raw.mobCapacity || raw.mob_capacity) || 0,
+        mobPositions: Array.isArray(raw.mobPositions || raw.mob_positions)
+          ? (raw.mobPositions || raw.mob_positions)!
+          : [],
+        spawns: Array.isArray(raw.spawns) ? raw.spawns : [],
       };
     }
   }
   return maps;
 }
 
-/** @param {any} mobsData @param {ReturnType<typeof normalizeMaps>} maps */
-export function normalizeMonsters(mobsData, maps) {
-  /** @type {Record<number, { name: string, level?: number, exp?: number, hp?: number, undead: boolean, elements: Record<string, string>, boss: boolean }>} */
-  const mobs = {};
-  const list = Array.isArray(mobsData?.monsters) ? mobsData.monsters : null;
+export function normalizeMonsters(mobsData: unknown, maps: Record<number, MapRecord>): Record<number, MobRecord> {
+  const mobs: Record<number, MobRecord> = {};
+  const data = mobsData as { monsters?: RawMobLike[] } | Record<string, RawMobLike> | null;
+  const list = data && "monsters" in data && Array.isArray(data.monsters) ? data.monsters : null;
   if (list) {
     for (const m of list) {
+      if (m.id == null) continue;
       const elements = extractElements(m);
       mobs[m.id] = {
-        name: m.name,
+        name: m.name || `Mob #${m.id}`,
         level: m.level,
         exp: m.exp,
         hp: m.hp ?? m.max_hp,
@@ -84,13 +124,14 @@ export function normalizeMonsters(mobsData, maps) {
         if (!maps[sp.id]) {
           maps[sp.id] = { name: sp.name || `Map #${sp.id}`, street: "", spawns: [] };
         }
-        maps[sp.id].spawns.push({ id: m.id, count: sp.count || 1 });
+        if (!maps[sp.id].spawns) maps[sp.id].spawns = [];
+        maps[sp.id].spawns!.push({ id: m.id, count: sp.count || 1 });
       }
     }
     return mobs;
   }
 
-  for (const [id, m] of Object.entries(mobsData || {})) {
+  for (const [id, m] of Object.entries((data as Record<string, RawMobLike>) || {})) {
     if (m && typeof m === "object") {
       mobs[Number(id)] = {
         name: m.name || `Mob #${id}`,
@@ -106,18 +147,18 @@ export function normalizeMonsters(mobsData, maps) {
   return mobs;
 }
 
-/** @param {any} itemsData */
-export function normalizeItems(itemsData) {
-  /** @type {Record<number, { name: string, cat: string, price: number | null }>} */
-  const items = {};
-  if (Array.isArray(itemsData?.items)) {
-    for (const it of itemsData.items) {
-      items[it.id] = { name: it.name, cat: it.category || "", price: it.stats?.price ?? null };
+export function normalizeItems(itemsData: unknown): Record<number, ItemRecord> {
+  const items: Record<number, ItemRecord> = {};
+  const data = itemsData as { items?: RawItemLike[] } | Record<string, RawItemLike> | null;
+  if (data && "items" in data && Array.isArray(data.items)) {
+    for (const it of data.items) {
+      if (it.id == null) continue;
+      items[it.id] = { name: it.name || `Item #${it.id}`, cat: it.category || "", price: it.stats?.price ?? null };
     }
     return items;
   }
 
-  for (const [id, it] of Object.entries(itemsData || {})) {
+  for (const [id, it] of Object.entries((data as Record<string, RawItemLike>) || {})) {
     if (it && typeof it === "object") {
       items[Number(id)] = { name: it.name || `Item #${id}`, cat: it.category || "", price: it.price ?? null };
     }
@@ -125,24 +166,19 @@ export function normalizeItems(itemsData) {
   return items;
 }
 
-const SPATIAL_PAD_X = 200;
-const SPATIAL_PAD_Y = 150;
-const MIN_AREA_MPX = 0.1;
-const RESIST_SHARE_THRESHOLD = 0.2;
-
-/**
- * @param {unknown} val
- * @returns {boolean}
- */
-function isResist(val) {
+function isResist(val: unknown): boolean {
   return val === "Strong" || val === "Immune";
 }
 
-/**
- * @param {{ mobPositions?: Array<{ x?: number, y?: number }>, mobCapacity?: number | null }} m
- * @param {number} totalSpawns
- */
-function computeMapSpatial(m, totalSpawns) {
+interface SpatialSummary {
+  widthPx: number | null;
+  heightPx: number | null;
+  surfaceAreaMPx: number | null;
+  effectiveMobs: number;
+  spatialDensity: number | null;
+}
+
+function computeMapSpatial(m: MapRecord, totalSpawns: number): SpatialSummary {
   const pos = Array.isArray(m.mobPositions) ? m.mobPositions : [];
   const cap = Number(m.mobCapacity) || 0;
   if (pos.length < 2) {
@@ -184,24 +220,22 @@ function computeMapSpatial(m, totalSpawns) {
   return { widthPx, heightPx, surfaceAreaMPx, effectiveMobs, spatialDensity };
 }
 
-/**
- * Builds pre-aggregated map spawn summaries from explicit OSMS catalog fields.
- * @param {ReturnType<typeof normalizeMaps>} maps
- * @param {ReturnType<typeof normalizeMonsters>} mobs
- */
-export function buildGuideIndex(maps, mobs) {
-  const list = [];
+/** Builds pre-aggregated map spawn summaries from explicit OSMS catalog fields. */
+export function buildGuideIndex(
+  maps: Record<number, MapRecord>,
+  mobs: Record<number, MobRecord>
+): GuideMapEntry[] {
+  const list: GuideMapEntry[] = [];
   for (const [mapIdStr, m] of Object.entries(maps)) {
     const mapId = Number(mapIdStr);
     if (!m || m.isTown || !Array.isArray(m.spawns) || m.spawns.length === 0) continue;
 
-    /** @type {Record<number, number>} */
-    const countsByMob = {};
+    const countsByMob: Record<number, number> = {};
     for (const sp of m.spawns) {
       countsByMob[sp.id] = (countsByMob[sp.id] || 0) + Math.max(1, Number(sp.count) || 1);
     }
 
-    const mobDetails = [];
+    const mobDetails: GuideMapMob[] = [];
     let totalSpawns = 0;
     let weightedLevel = 0;
     let weightedExp = 0;
@@ -270,7 +304,7 @@ export function buildGuideIndex(maps, mobs) {
     const domElems = dominantMob.elements || {};
     const spatial = computeMapSpatial(m, totalSpawns);
 
-    const dominantHolyWeak = dominantMob.undead || domElems.Holy === "Weak";
+    const dominantHolyWeak = Boolean(dominantMob.undead || domElems.Holy === "Weak");
     const hasHolyResist = isResist(domElems.Holy) || holyResistSpawns / totalSpawns >= RESIST_SHARE_THRESHOLD;
     const dominantFpWeak = domElems.Fire === "Weak" || domElems.Poison === "Weak";
     const hasFpResist =
@@ -313,28 +347,30 @@ export function buildGuideIndex(maps, mobs) {
   return list;
 }
 
-/** @param {string} baseUrl */
-export async function fetchCatalog(baseUrl) {
+export async function fetchCatalog(baseUrl: string): Promise<{
+  maps: Record<number, MapRecord>;
+  mobs: Record<number, MobRecord>;
+  items: Record<number, ItemRecord>;
+  guideMaps: GuideMapEntry[];
+}> {
   const base = baseUrl.replace(/\/+$/, "") + "/";
-  const fetchMobResponse = async () => {
+  const fetchMobResponse = async (): Promise<Response> => {
     const r = await fetch(base + "monsters.json");
     return r.ok ? r : fetch(base + "mobs.json");
   };
-  const [mapsR, mobsR, itemsR] = await Promise.all([
+  const [mapsRes, mobsRes, itemsRes] = await Promise.all([
     fetch(base + "maps.json"),
     fetchMobResponse(),
     fetch(base + "items.json"),
   ]);
-  if (!mapsR.ok || !mobsR.ok || !itemsR.ok) {
-    throw new Error("Catalog HTTP error");
-  }
-  const [mapsRaw, mobsRaw, itemsRaw] = await Promise.all([
-    mapsR.json(),
-    mobsR.json(),
-    itemsR.json(),
+  const [mapsData, mobsData, itemsData] = await Promise.all([
+    mapsRes.ok ? mapsRes.json() : {},
+    mobsRes.ok ? mobsRes.json() : {},
+    itemsRes.ok ? itemsRes.json() : {},
   ]);
-  const maps = normalizeMaps(mapsRaw);
-  const mobs = normalizeMonsters(mobsRaw, maps);
-  const items = normalizeItems(itemsRaw);
-  return { maps, mobs, items, guideMaps: buildGuideIndex(maps, mobs) };
+  const maps = normalizeMaps(mapsData);
+  const mobs = normalizeMonsters(mobsData, maps);
+  const items = normalizeItems(itemsData);
+  const guideMaps = buildGuideIndex(maps, mobs);
+  return { maps, mobs, items, guideMaps };
 }

@@ -1,6 +1,3 @@
-// @ts-check
-"use strict";
-
 import {
   AUTO_PAUSE_IDLE_MS,
   CLASSIC_EXP_TABLE,
@@ -8,6 +5,17 @@ import {
   ROLLING_WINDOW_MS,
   normalizeJobForLevel,
 } from "./constants.js";
+import type {
+  CatalogData,
+  FeedItemDescriptor,
+  InitPayload,
+  LevelProgress,
+  MapSplit,
+  MeasuredRates,
+  SessionState,
+  StorageLike,
+  TelemetryEvent,
+} from "./types.js";
 
 export const SESSION_CONFIG = Object.freeze({
   maxSplits: 50,
@@ -17,31 +25,17 @@ export const SESSION_CONFIG = Object.freeze({
   defaultWgPort: 51820,
 });
 
-/**
- * Safely parses JSON from a `StorageLike` backend.
- * @template T
- * @param {import("./types.js").StorageLike | null} storage
- * @param {string} key
- * @param {T} fallback
- * @returns {T}
- */
-export function loadJson(storage, key, fallback) {
+export function loadJson<T>(storage: StorageLike | null, key: string, fallback: T): T {
   if (!storage) return fallback;
   try {
     const raw = storage.getItem(key);
-    return raw ? /** @type {T} */ (JSON.parse(raw)) : fallback;
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
   }
 }
 
-/**
- * Safely writes or removes JSON in a `StorageLike` backend.
- * @param {import("./types.js").StorageLike | null} storage
- * @param {string} key
- * @param {unknown} value
- */
-export function saveJson(storage, key, value) {
+export function saveJson(storage: StorageLike | null, key: string, value: unknown): void {
   if (!storage) return;
   try {
     if (value == null) storage.removeItem(key);
@@ -49,15 +43,12 @@ export function saveJson(storage, key, value) {
   } catch {}
 }
 
-/**
- * Creates a clean `SessionState` record.
- * @param {number | string | null} savedLevel
- * @param {number | string | null} savedJob
- * @param {import("./types.js").MapSplit[]} savedSplits
- * @param {number} [defaultWgPort]
- * @returns {import("./types.js").SessionState}
- */
-export function createSessionState(savedLevel, savedJob, savedSplits, defaultWgPort = SESSION_CONFIG.defaultWgPort) {
+export function createSessionState(
+  savedLevel: number | string | null,
+  savedJob: number | string | null,
+  savedSplits: MapSplit[],
+  defaultWgPort: number = SESSION_CONFIG.defaultWgPort
+): SessionState {
   const parsedLevel = savedLevel != null && savedLevel !== "" ? Number(savedLevel) : NaN;
   const level =
     Number.isFinite(parsedLevel) && parsedLevel >= 1 && parsedLevel <= MAX_CLASSIC_LEVEL
@@ -102,20 +93,33 @@ export function createSessionState(savedLevel, savedJob, savedSplits, defaultWgP
   };
 }
 
+export interface SessionModelOptions {
+  storage?: StorageLike | null;
+  keys?: { level: string; job: string; splits: string };
+  defaultWgPort?: number;
+}
+
+export interface ApplyEventResult {
+  feed: FeedItemDescriptor[];
+  mpDeltaText: string | null;
+  splitUpdated: boolean;
+  levelChanged: boolean;
+  jobChanged: boolean;
+}
+
 /**
  * Owns live grinding telemetry state, map split tracking, and rate calculations.
- * Pure Model — zero DOM dependencies so it can be thoroughly unit-tested in Node.
+ * Pure Model — zero DOM dependencies so it can be unit-tested in Node.
  */
 export class SessionModel {
-  /**
-   * @param {{
-   *   storage?: import("./types.js").StorageLike | null,
-   *   keys?: { level: string, job: string, splits: string },
-   *   defaultWgPort?: number,
-   * }} [opts]
-   */
-  constructor(opts = {}) {
-    /** @type {import("./types.js").StorageLike | null} */
+  public readonly state: SessionState;
+  private readonly storage: StorageLike | null;
+  private readonly keys: { level: string; job: string; splits: string };
+  private readonly defaultWgPort: number;
+  private pendingKillMobId: number | null = null;
+  private pendingKillTs: number | null = null;
+
+  constructor(opts: SessionModelOptions = {}) {
     this.storage = opts.storage ?? null;
     this.keys = opts.keys ?? {
       level: "ms_char_level",
@@ -123,27 +127,18 @@ export class SessionModel {
       splits: "ms_map_splits",
     };
     this.defaultWgPort = opts.defaultWgPort ?? SESSION_CONFIG.defaultWgPort;
-    /** @type {number | null} */
-    this.pendingKillMobId = null;
-    /** @type {number | null} */
-    this.pendingKillTs = null;
-
-    const savedSplits = loadJson(this.storage, this.keys.splits, /** @type {import("./types.js").MapSplit[]} */ ([]));
-    /** @type {import("./types.js").SessionState} */
+    const savedSplits = loadJson<MapSplit[]>(this.storage, this.keys.splits, []);
     this.state = createSessionState(null, null, Array.isArray(savedSplits) ? savedSplits : [], this.defaultWgPort);
   }
 
-  saveSplits() {
+  public saveSplits(): void {
     saveJson(this.storage, this.keys.splits, this.state.mapSplits.slice(0, SESSION_CONFIG.maxSplits));
   }
 
-  /**
-   * Updates character level and/or job while enforcing Classic World advancement level gates.
-   * @param {number | null | undefined} level
-   * @param {number | null | undefined} job
-   * @returns {{ levelChanged: boolean, jobChanged: boolean }}
-   */
-  setCharacterProgression(level, job) {
+  public setCharacterProgression(
+    level: number | null | undefined,
+    job: number | null | undefined
+  ): { levelChanged: boolean; jobChanged: boolean } {
     const prevLevel = this.state.level;
     const prevJob = this.state.job;
     if (typeof level === "number" && level >= 1 && level <= MAX_CLASSIC_LEVEL) {
@@ -161,27 +156,17 @@ export class SessionModel {
     };
   }
 
-  clearPendingKill() {
+  public clearPendingKill(): void {
     this.pendingKillMobId = null;
     this.pendingKillTs = null;
   }
 
-  /**
-   * Stages a map-wide mob kill ID for short-window correlation with our own `exp_gain`.
-   * @param {number} mobId
-   * @param {number} [now]
-   */
-  stagePendingKill(mobId, now = Date.now()) {
+  public stagePendingKill(mobId: number, now = Date.now()): void {
     this.pendingKillMobId = mobId;
     this.pendingKillTs = now;
   }
 
-  /**
-   * Returns staged pending kill ID only if still within `killCorrelationMs`.
-   * @param {number} now
-   * @returns {number | null}
-   */
-  consumePendingKill(now) {
+  public consumePendingKill(now: number): number | null {
     if (
       this.pendingKillMobId !== null &&
       this.pendingKillTs !== null &&
@@ -195,11 +180,7 @@ export class SessionModel {
     return null;
   }
 
-  /**
-   * Advances active grinding time if within `AUTO_PAUSE_IDLE_MS`.
-   * @param {number} [ts]
-   */
-  recordActiveTime(ts = Date.now()) {
+  public recordActiveTime(ts = Date.now()): void {
     if (!this.state.startTs) this.state.startTs = ts;
     if (this.state.lastActiveTs !== null) {
       const delta = ts - this.state.lastActiveTs;
@@ -211,21 +192,17 @@ export class SessionModel {
     this.state.lastActiveTs = ts;
   }
 
-  /**
-   * Returns current map split or creates a new one when map changes.
-   * @param {number | null | undefined} mapId
-   * @param {number | null | undefined} channel
-   * @param {number} [ts]
-   * @returns {import("./types.js").MapSplit | null}
-   */
-  ensureCurrentSplit(mapId, channel, ts = Date.now()) {
+  public ensureCurrentSplit(
+    mapId: number | null | undefined,
+    channel: number | null | undefined,
+    ts = Date.now()
+  ): MapSplit | null {
     if (mapId == null) return null;
     if (this.state.currentSplit && this.state.currentSplit.map_id === mapId) {
       if (channel != null) this.state.currentSplit.channel = channel;
       return this.state.currentSplit;
     }
-    /** @type {import("./types.js").MapSplit} */
-    const split = {
+    const split: MapSplit = {
       map_id: mapId,
       channel: channel ?? this.state.ch ?? null,
       started_ts: ts,
@@ -244,18 +221,13 @@ export class SessionModel {
     return split;
   }
 
-  clearSplits() {
+  public clearSplits(): void {
     this.state.mapSplits = [];
     this.state.currentSplit = null;
     this.saveSplits();
   }
 
-  /**
-   * Computes rolling 5-minute EXP/hr.
-   * @param {number} [now]
-   * @returns {number}
-   */
-  computeRolling5mXph(now = Date.now()) {
+  public computeRolling5mXph(now = Date.now()): number {
     const cutoff = now - ROLLING_WINDOW_MS;
     while (this.state.expWindow.length > 0 && this.state.expWindow[0].ts < cutoff) {
       this.state.expWindow.shift();
@@ -270,12 +242,7 @@ export class SessionModel {
     return Math.round((sum * SESSION_CONFIG.msPerHour) / spanMs);
   }
 
-  /**
-   * Computes current level progress bar percentage, EXP detail, and ETA.
-   * @param {number} rateForEta
-   * @returns {import("./types.js").LevelProgress}
-   */
-  computeLevelProgress(rateForEta) {
+  public computeLevelProgress(rateForEta: number): LevelProgress {
     if (this.state.level === null) {
       return { pct: 0, pctLabel: "N/A", etaLabel: "ETA —", expDetail: "Waiting for character data..." };
     }
@@ -311,12 +278,7 @@ export class SessionModel {
     return { pct, pctLabel: `${pct.toFixed(2)}%`, etaLabel, expDetail };
   }
 
-  /**
-   * Computes current measured grinding rates (empty object if <15s active).
-   * @param {number} [now]
-   * @returns {import("./types.js").MeasuredRates}
-   */
-  computeMeasuredRates(now = Date.now()) {
+  public computeMeasuredRates(now = Date.now()): MeasuredRates {
     const isGrinding = this.state.lastActiveTs !== null && now - this.state.lastActiveTs <= AUTO_PAUSE_IDLE_MS;
     const pendingDelta = isGrinding && this.state.lastActiveTs ? Math.max(0, now - this.state.lastActiveTs) : 0;
     const effectiveActiveMs = this.state.activeMs + pendingDelta;
@@ -332,11 +294,7 @@ export class SessionModel {
     };
   }
 
-  /**
-   * Soft-resets live sprint counters while preserving connection, HP/MP, level, job, totalExp, and map.
-   * @param {number} [now]
-   */
-  softReset(now = Date.now()) {
+  public softReset(now = Date.now()): void {
     this.clearPendingKill();
     this.state.startTs = null;
     this.state.activeMs = 0;
@@ -361,10 +319,7 @@ export class SessionModel {
     }
   }
 
-  /**
-   * Full session reset (used by Setup's hard Reset button).
-   */
-  hardReset() {
+  public hardReset(): void {
     this.clearPendingKill();
     Object.assign(
       this.state,
@@ -372,13 +327,10 @@ export class SessionModel {
     );
   }
 
-  /**
-   * Applies an `init` snapshot payload from the relay/server.
-   * @param {import("./types.js").InitPayload} d
-   * @param {number} [now]
-   * @returns {{ levelChanged: boolean, jobChanged: boolean, splitsMerged: boolean }}
-   */
-  applyInit(d, now = Date.now()) {
+  public applyInit(
+    d: InitPayload,
+    now = Date.now()
+  ): { levelChanged: boolean; jobChanged: boolean; splitsMerged: boolean } {
     if (d.hp != null) this.state.hp = d.hp;
     if (d.mp != null) this.state.mp = d.mp;
     if (d.max_hp) this.state.maxHp = d.max_hp;
@@ -411,23 +363,12 @@ export class SessionModel {
     return { ...prog, splitsMerged };
   }
 
-  /**
-   * Processes a decoded telemetry event and returns structured UI side-effect descriptors.
-   * @param {import("./types.js").TelemetryEvent} ev
-   * @param {Pick<import("./types.js").CatalogData, "maps" | "mobs" | "items">} catalog
-   * @returns {{
-   *   feed: import("./types.js").FeedItemDescriptor[],
-   *   mpDeltaText: string | null,
-   *   splitUpdated: boolean,
-   *   levelChanged: boolean,
-   *   jobChanged: boolean,
-   * }}
-   */
-  applyEvent(ev, catalog) {
-    /** @type {import("./types.js").FeedItemDescriptor[]} */
-    const feed = [];
-    /** @type {string | null} */
-    let mpDeltaText = null;
+  public applyEvent(
+    ev: TelemetryEvent,
+    catalog: Pick<CatalogData, "maps" | "mobs" | "items">
+  ): ApplyEventResult {
+    const feed: FeedItemDescriptor[] = [];
+    let mpDeltaText: string | null = null;
     let splitUpdated = false;
     let levelChanged = false;
     let jobChanged = false;
@@ -437,130 +378,148 @@ export class SessionModel {
     }
     const evTs = ev.ts || Date.now();
 
-    if (ev.type === "mob_kill") {
-      if (typeof ev.mob_id === "number") {
-        this.stagePendingKill(ev.mob_id, evTs);
+    switch (ev.type) {
+      case "mob_kill": {
+        if (typeof ev.mob_id === "number") {
+          this.stagePendingKill(ev.mob_id, evTs);
+        }
+        return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
       }
-      return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
-    }
 
-    if (ev.type === "exp_gain") {
-      this.state.events++;
-      const gain = Number(ev.gain) || 0;
-      this.recordActiveTime(evTs);
-      const mobId = typeof ev.mob_id === "number" ? ev.mob_id : this.consumePendingKill(evTs);
-      if (gain > 0 && mobId !== null) {
-        const mob = catalog.mobs[mobId];
-        this.state.lastMobId = mobId;
-        if (mob && typeof mob.hp === "number" && mob.hp > 0) {
-          const dmg =
-            ev.self_kill === true || !mob.exp ? mob.hp : Math.round(mob.hp * Math.min(1, gain / mob.exp));
-          this.state.damageDealt += Math.max(0, dmg);
-        }
-        feed.push({
-          text: `Killed ${mob ? `${mob.name} (Lv.${mob.level ?? "?"})` : `Mob #${mobId}`}`,
-          category: "kills",
-        });
-        this.clearPendingKill();
-      }
-      this.state.sessionExp += gain;
-      this.state.lastExp = gain;
-      if (typeof ev.total_exp === "number") this.state.totalExp = ev.total_exp;
-      if (gain > 0) {
-        this.state.kills += 1;
-        const mobKey = mobId ?? 0;
-        const prev = this.state.killsByMob[mobKey] || { count: 0, exp: 0 };
-        this.state.killsByMob[mobKey] = { count: prev.count + 1, exp: prev.exp + gain };
-        this.state.expWindow.push({ ts: evTs, gain });
-      }
-      const split = this.ensureCurrentSplit(ev.map_id ?? this.state.mapId, this.state.ch, evTs);
-      if (split) {
-        split.exp_gained += gain;
-        if (gain > 0) {
-          split.kills += 1;
-          if (!split.killsByMob) split.killsByMob = {};
-          const mobKey = mobId ?? 0;
-          const sPrev = split.killsByMob[mobKey] || { count: 0, exp: 0 };
-          split.killsByMob[mobKey] = { count: sPrev.count + 1, exp: sPrev.exp + gain };
-        }
-        splitUpdated = true;
-      }
-      this.saveSplits();
-      feed.push({
-        text:
-          ev.loss || gain < 0
-            ? `EXP Loss: ${gain.toLocaleString()} EXP (Total: ${(ev.total_exp ?? 0).toLocaleString()})`
-            : `+${gain.toLocaleString()} EXP (Total: ${(ev.total_exp ?? 0).toLocaleString()})`,
-        category: "exp",
-        major: Boolean(ev.loss || gain < 0),
-      });
-    } else if (ev.type === "char_stats") {
-      this.state.events++;
-      const prog = this.setCharacterProgression(ev.level, ev.job);
-      levelChanged = prog.levelChanged;
-      jobChanged = prog.jobChanged;
-      if (ev.max_hp) this.state.maxHp = ev.max_hp;
-      if (ev.max_mp) this.state.maxMp = ev.max_mp;
-      if (typeof ev.total_exp === "number" && ev.total_exp >= 0) this.state.totalExp = ev.total_exp;
-    } else if (ev.type === "hp_mp") {
-      this.state.events++;
-      if (ev.hp != null) this.state.hp = ev.hp;
-      if (ev.mp != null) this.state.mp = ev.mp;
-      if (ev.max_hp) this.state.maxHp = ev.max_hp;
-      if (ev.max_mp) this.state.maxMp = ev.max_mp;
-      if (ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0)) {
+      case "exp_gain": {
+        this.state.events++;
+        const gain = Number(ev.gain) || 0;
         this.recordActiveTime(evTs);
+        const mobId = typeof ev.mob_id === "number" ? ev.mob_id : this.consumePendingKill(evTs);
+        if (gain > 0 && mobId !== null) {
+          const mob = catalog.mobs[mobId];
+          this.state.lastMobId = mobId;
+          if (mob && typeof mob.hp === "number" && mob.hp > 0) {
+            const dmg =
+              ev.self_kill === true || !mob.exp ? mob.hp : Math.round(mob.hp * Math.min(1, gain / mob.exp));
+            this.state.damageDealt += Math.max(0, dmg);
+          }
+          feed.push({
+            text: `Killed ${mob ? `${mob.name} (Lv.${mob.level ?? "?"})` : `Mob #${mobId}`}`,
+            category: "kills",
+          });
+          this.clearPendingKill();
+        }
+        this.state.sessionExp += gain;
+        this.state.lastExp = gain;
+        if (typeof ev.total_exp === "number") this.state.totalExp = ev.total_exp;
+        if (gain > 0) {
+          this.state.kills += 1;
+          const mobKey = mobId ?? 0;
+          const prev = this.state.killsByMob[mobKey] || { count: 0, exp: 0 };
+          this.state.killsByMob[mobKey] = { count: prev.count + 1, exp: prev.exp + gain };
+          this.state.expWindow.push({ ts: evTs, gain });
+        }
+        const split = this.ensureCurrentSplit(ev.map_id ?? this.state.mapId, this.state.ch, evTs);
+        if (split) {
+          split.exp_gained += gain;
+          if (gain > 0) {
+            split.kills += 1;
+            if (!split.killsByMob) split.killsByMob = {};
+            const mobKey = mobId ?? 0;
+            const sPrev = split.killsByMob[mobKey] || { count: 0, exp: 0 };
+            split.killsByMob[mobKey] = { count: sPrev.count + 1, exp: sPrev.exp + gain };
+          }
+          splitUpdated = true;
+        }
+        this.saveSplits();
+        feed.push({
+          text:
+            ev.loss || gain < 0
+              ? `EXP Loss: ${gain.toLocaleString()} EXP (Total: ${(ev.total_exp ?? 0).toLocaleString()})`
+              : `+${gain.toLocaleString()} EXP (Total: ${(ev.total_exp ?? 0).toLocaleString()})`,
+          category: "exp",
+          major: Boolean(ev.loss || gain < 0),
+        });
+        break;
       }
-      if (ev.damage_taken) {
-        this.state.damageTaken += ev.damage_taken;
-        feed.push({ text: `Took ${ev.damage_taken} dmg (HP ${ev.hp ?? "?"})`, category: "kills" });
+
+      case "char_stats": {
+        this.state.events++;
+        const prog = this.setCharacterProgression(ev.level, ev.job);
+        levelChanged = prog.levelChanged;
+        jobChanged = prog.jobChanged;
+        if (ev.max_hp) this.state.maxHp = ev.max_hp;
+        if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        if (typeof ev.total_exp === "number" && ev.total_exp >= 0) this.state.totalExp = ev.total_exp;
+        break;
       }
-      if (ev.mp_delta) mpDeltaText = `${ev.mp_delta > 0 ? "+" : ""}${ev.mp_delta} MP`;
-    } else if (ev.type === "map_change") {
-      this.state.events++;
-      if (ev.map_id != null) this.state.mapId = ev.map_id;
-      if (ev.channel != null) this.state.ch = ev.channel;
-      this.ensureCurrentSplit(ev.map_id, ev.channel, evTs);
-      splitUpdated = true;
-      const m = ev.map_id != null ? catalog.maps[ev.map_id] : null;
-      feed.push({
-        text: `Entered ${m ? m.name : `Map #${ev.map_id ?? "?"}`} (Ch. ${ev.channel ?? "?"})`,
-        category: "general",
-      });
-    } else if (ev.type === "item_loot") {
-      this.state.events++;
-      this.recordActiveTime(evTs);
-      const itemId = Number(ev.item_id) || 0;
-      const qty = ev.qty || 1;
-      this.state.drops += qty;
-      this.state.dropsByItem[itemId] = (this.state.dropsByItem[itemId] || 0) + qty;
-      this.state.lastItemId = itemId;
-      const it = catalog.items[itemId];
-      const npcPrice = it && typeof it.price === "number" ? it.price * qty : 0;
-      this.state.npcLootValue += npcPrice;
-      const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
-      if (split) {
-        split.drops += qty;
-        split.mesos_gained += npcPrice;
+
+      case "hp_mp": {
+        this.state.events++;
+        if (ev.hp != null) this.state.hp = ev.hp;
+        if (ev.mp != null) this.state.mp = ev.mp;
+        if (ev.max_hp) this.state.maxHp = ev.max_hp;
+        if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        if (ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0)) {
+          this.recordActiveTime(evTs);
+        }
+        if (ev.damage_taken) {
+          this.state.damageTaken += ev.damage_taken;
+          feed.push({ text: `Took ${ev.damage_taken} dmg (HP ${ev.hp ?? "?"})`, category: "kills" });
+        }
+        if (ev.mp_delta) mpDeltaText = `${ev.mp_delta > 0 ? "+" : ""}${ev.mp_delta} MP`;
+        break;
+      }
+
+      case "map_change": {
+        this.state.events++;
+        if (ev.map_id != null) this.state.mapId = ev.map_id;
+        if (ev.channel != null) this.state.ch = ev.channel;
+        this.ensureCurrentSplit(ev.map_id, ev.channel, evTs);
         splitUpdated = true;
+        const m = ev.map_id != null ? catalog.maps[ev.map_id] : null;
+        feed.push({
+          text: `Entered ${m ? m.name : `Map #${ev.map_id ?? "?"}`} (Ch. ${ev.channel ?? "?"})`,
+          category: "general",
+        });
+        break;
       }
-      this.saveSplits();
-      feed.push({
-        text: `Loot: ${it ? it.name : `Item #${itemId}`} x${qty}${npcPrice > 0 ? ` (+${npcPrice.toLocaleString()} NPC)` : ""}`,
-        category: "drops",
-      });
-    } else if (ev.type === "meso_loot") {
-      this.state.events++;
-      const amount = Number(ev.amount) || 0;
-      this.recordActiveTime(evTs);
-      this.state.mesos += amount;
-      const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
-      if (split) {
-        split.mesos_gained += amount;
-        splitUpdated = true;
+
+      case "item_loot": {
+        this.state.events++;
+        this.recordActiveTime(evTs);
+        const itemId = Number(ev.item_id) || 0;
+        const qty = ev.qty || 1;
+        this.state.drops += qty;
+        this.state.dropsByItem[itemId] = (this.state.dropsByItem[itemId] || 0) + qty;
+        this.state.lastItemId = itemId;
+        const it = catalog.items[itemId];
+        const npcPrice = it && typeof it.price === "number" ? it.price * qty : 0;
+        this.state.npcLootValue += npcPrice;
+        const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
+        if (split) {
+          split.drops += qty;
+          split.mesos_gained += npcPrice;
+          splitUpdated = true;
+        }
+        this.saveSplits();
+        feed.push({
+          text: `Loot: ${it ? it.name : `Item #${itemId}`} x${qty}${npcPrice > 0 ? ` (+${npcPrice.toLocaleString()} NPC)` : ""}`,
+          category: "drops",
+        });
+        break;
       }
-      this.saveSplits();
-      feed.push({ text: `+${amount.toLocaleString()} mesos`, category: "mesos" });
+
+      case "meso_loot": {
+        this.state.events++;
+        const amount = Number(ev.amount) || 0;
+        this.recordActiveTime(evTs);
+        this.state.mesos += amount;
+        const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
+        if (split) {
+          split.mesos_gained += amount;
+          splitUpdated = true;
+        }
+        this.saveSplits();
+        feed.push({ text: `+${amount.toLocaleString()} mesos`, category: "mesos" });
+        break;
+      }
     }
 
     return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };

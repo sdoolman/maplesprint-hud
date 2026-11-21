@@ -1,6 +1,3 @@
-// @ts-check
-"use strict";
-
 export const DEFAULT_DB = "https://osmsdataexplorer.com/data/current/";
 export const AUTO_PAUSE_IDLE_MS = 15_000;
 export const ROLLING_WINDOW_MS = 5 * 60 * 1000;
@@ -10,7 +7,7 @@ export const MAX_CLASSIC_LEVEL = 100;
  * Verified MapleStory Classic World EXP-to-next-level table (Levels 1 -> 100).
  * Entry index N holds the EXP required to advance from level N to N+1.
  */
-export const CLASSIC_EXP_TABLE = Object.freeze([
+export const CLASSIC_EXP_TABLE: readonly number[] = Object.freeze([
   0,
   15, 34, 57, 92, 135, 372, 560, 840, 1242, 1716,
   2360, 3216, 4200, 5460, 7050, 8840, 11040, 13716, 16680, 20216,
@@ -25,7 +22,7 @@ export const CLASSIC_EXP_TABLE = Object.freeze([
 ]);
 
 /** Classic Explorer classes present in MapleStory Classic World. */
-export const JOB_NAMES = Object.freeze({
+export const JOB_NAMES: Readonly<Record<number, string>> = Object.freeze({
   0: "Beginner",
   100: "Swordman", 110: "Fighter", 111: "Crusader", 112: "Hero",
   120: "Page", 121: "White Knight", 122: "Paladin",
@@ -39,12 +36,8 @@ export const JOB_NAMES = Object.freeze({
   420: "Bandit", 421: "Chief Bandit", 422: "Shadower",
 });
 
-/**
- * Minimum Classic World character level required for a given Explorer job ID.
- * @param {number} jobId
- * @returns {number}
- */
-export function minLevelForJob(jobId) {
+/** Minimum Classic World character level required for a given Explorer job ID. */
+export function minLevelForJob(jobId: number): number {
   const id = Number(jobId) || 0;
   if (id <= 0) return 1;
   const adv = id % 10;
@@ -54,23 +47,14 @@ export function minLevelForJob(jobId) {
   return id === 200 ? 8 : 10;
 }
 
-/**
- * Job `[id, name]` entries eligible for selection at the specified character level.
- * @param {number} level
- * @returns {Array<[string, string]>}
- */
-export function eligibleJobsForLevel(level) {
+/** Job `[id, name]` entries eligible at the specified character level. */
+export function eligibleJobsForLevel(level: number): Array<[string, string]> {
   const lv = Math.max(1, Number(level) || 1);
   return Object.entries(JOB_NAMES).filter(([id]) => minLevelForJob(Number(id)) <= lv);
 }
 
-/**
- * Steps a known job ID down its class branch if level is below its requirement.
- * @param {number} jobId
- * @param {number} level
- * @returns {number}
- */
-export function normalizeJobForLevel(jobId, level) {
+/** Steps a known job ID down its class branch if level is below its requirement. */
+export function normalizeJobForLevel(jobId: number, level: number): number {
   const id = Number(jobId) || 0;
   const lv = Math.max(1, Number(level) || 1);
   if (!(id in JOB_NAMES) || minLevelForJob(id) <= lv) return id;
@@ -85,23 +69,20 @@ export function normalizeJobForLevel(jobId, level) {
   return 0;
 }
 
-/** @param {string} id @returns {HTMLElement} */
-export function requireEl(id) {
+export function requireEl(id: string): HTMLElement {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing DOM element #${id}`);
   return el;
 }
 
-/** @param {number} n @returns {string} */
-export function formatCompact(n) {
+export function formatCompact(n: number): string {
   const v = Number(n || 0);
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
   if (v >= 10_000) return `${(v / 1_000).toFixed(1)}k`;
   return Math.round(v).toLocaleString();
 }
 
-/** @param {number} ms @returns {string} */
-export function formatDuration(ms) {
+export function formatDuration(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const hrs = String(Math.floor(totalSec / 3600)).padStart(2, "0");
   const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
@@ -109,8 +90,7 @@ export function formatDuration(ms) {
   return `${hrs}:${mins}:${secs}`;
 }
 
-/** @param {unknown} raw @returns {string} */
-export function escapeHtml(raw) {
+export function escapeHtml(raw: unknown): string {
   return String(raw ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -119,8 +99,7 @@ export function escapeHtml(raw) {
     .replace(/'/g, "&#39;");
 }
 
-/** @param {string} b64 @returns {Uint8Array} */
-export function base64ToBytes(b64) {
+export function base64ToBytes(b64: string): Uint8Array {
   try {
     const bin = atob(b64);
     const out = new Uint8Array(bin.length);

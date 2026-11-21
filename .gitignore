@@ -6,3 +6,5 @@ forwarder/wg-forwarder
 codec.mjs
 _site/
 dist/
+node_modules/
+web/js/

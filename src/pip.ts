@@ -1,7 +1,13 @@
-// @ts-check
-"use strict";
-
 import { formatCompact } from "./constants.js";
+import type { PipSnapshot } from "./types.js";
+
+interface DocumentPictureInPictureApi {
+  requestWindow(opts: { width: number; height: number }): Promise<Window>;
+}
+
+interface WindowWithDocumentPip extends Window {
+  documentPictureInPicture?: DocumentPictureInPictureApi;
+}
 
 export const DEFAULT_PIP_CONFIG = Object.freeze({
   width: 340,
@@ -11,31 +17,30 @@ export const DEFAULT_PIP_CONFIG = Object.freeze({
   defaultTitle: "MapleSprint Mini",
 });
 
+export type PipConfig = typeof DEFAULT_PIP_CONFIG;
+
 /**
  * Manages the always-on-top Document Picture-in-Picture mini overlay using DOM APIs
  * and an external stylesheet (pip.css) instead of inline HTML template strings.
  */
 export class PipOverlay {
-  /**
-   * @param {string} cssHref
-   * @param {typeof DEFAULT_PIP_CONFIG} [config]
-   */
-  constructor(cssHref, config = DEFAULT_PIP_CONFIG) {
+  private readonly cssHref: string;
+  private readonly config: PipConfig;
+  private win: Window | null = null;
+  private readonly els: {
+    map: HTMLElement | null;
+    state: HTMLElement | null;
+    xph: HTMLElement | null;
+    pct: HTMLElement | null;
+    eta: HTMLElement | null;
+  } = { map: null, state: null, xph: null, pct: null, eta: null };
+
+  constructor(cssHref: string, config: Partial<PipConfig> = DEFAULT_PIP_CONFIG) {
     this.cssHref = cssHref;
     this.config = { ...DEFAULT_PIP_CONFIG, ...config };
-    /** @type {Window | null} */
-    this.win = null;
-    this.els = {
-      /** @type {HTMLElement | null} */ map: null,
-      /** @type {HTMLElement | null} */ state: null,
-      /** @type {HTMLElement | null} */ xph: null,
-      /** @type {HTMLElement | null} */ pct: null,
-      /** @type {HTMLElement | null} */ eta: null,
-    };
   }
 
-  /** @param {() => void} onOpened */
-  async toggle(onOpened) {
+  public async toggle(onOpened: () => void): Promise<void> {
     if (this.win && !this.win.closed) {
       this.win.close();
       this.win = null;
@@ -43,11 +48,11 @@ export class PipOverlay {
     }
 
     const { width, height, fallbackHeight, windowName, defaultTitle } = this.config;
-    let win = null;
-    if ("documentPictureInPicture" in window) {
+    const pipHost = window as WindowWithDocumentPip;
+    let win: Window | null = null;
+    if (pipHost.documentPictureInPicture) {
       try {
-        // @ts-ignore
-        win = await window.documentPictureInPicture.requestWindow({ width, height });
+        win = await pipHost.documentPictureInPicture.requestWindow({ width, height });
       } catch {
         win = null;
       }
@@ -72,13 +77,7 @@ export class PipOverlay {
     link.href = this.cssHref;
     d.head.appendChild(link);
 
-    /**
-     * @param {string} tag
-     * @param {string} cls
-     * @param {string} [text]
-     * @returns {HTMLElement}
-     */
-    const makeEl = (tag, cls, text = "") => {
+    const makeEl = (tag: string, cls: string, text = ""): HTMLElement => {
       const node = d.createElement(tag);
       if (cls) node.className = cls;
       if (text) node.textContent = text;
@@ -107,8 +106,7 @@ export class PipOverlay {
     onOpened();
   }
 
-  /** @param {import("./types.js").PipSnapshot} snapshot */
-  update({ xphVal, rolling5m, level, pct, etaText, isGrinding, mapName }) {
+  public update({ xphVal, rolling5m, level, pct, etaText, isGrinding, mapName }: PipSnapshot): void {
     if (!this.win || this.win.closed) return;
     if (this.els.xph) this.els.xph.textContent = `${formatCompact(xphVal)}/h (5m: ${formatCompact(rolling5m)})`;
     if (this.els.pct) this.els.pct.textContent = `${level !== null ? `Lv.${level}` : "Lv. N/A"} · ${pct.toFixed(2)}%`;

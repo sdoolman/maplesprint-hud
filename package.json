@@ -1,0 +1,14 @@
+{
+  "name": "maplesprint-hud",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/verify.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}

@@ -81,11 +81,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Syntax, Strict TypeScript & HUD verification
+          cache: "npm"
+      - name: Install TypeScript toolchain
+        run: npm ci
+      - name: Strict TypeScript typecheck, build & HUD verification
         run: |
+          npm run typecheck
+          npm test
           for f in web/js/*.js; do node --check "$f"; done
-          npx -y -p typescript@5.7.3 tsc --noEmit
-          node --test tests/verify.mjs
 
   deploy-pages:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch')
@@ -96,6 +99,14 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - name: Build TypeScript HUD modules
+        run: |
+          npm ci
+          npm run build
       - name: Stage static HUD files into _site
         run: |
           mkdir -p _site

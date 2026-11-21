@@ -1,9 +1,26 @@
-// @ts-check
-"use strict";
-
 import { CLASSIC_EXP_TABLE, MAX_CLASSIC_LEVEL, escapeHtml, formatCompact, formatDuration } from "./constants.js";
 import { categoryIconSvg, iconSvg } from "./icons.js";
 import { loadJson, saveJson } from "./session-model.js";
+import { assertNever } from "./types.js";
+import type {
+  ActiveChallenge,
+  ChallengeMobContext,
+  ChallengeTemplate,
+  MeasuredRates,
+  PlannedMapContext,
+  SecondaryGoalType,
+  SessionState,
+  SprintCompoundRule,
+  SprintEstimate,
+  SprintGoal,
+  SprintGoalType,
+  SprintHistoryEntry,
+  SprintPace,
+  SprintProgress,
+  StorageLike,
+  SubGoalProgress,
+  TargetSprint,
+} from "./types.js";
 
 export const SPRINT_CONFIG = Object.freeze({
   maxActiveChallenges: 10,
@@ -20,20 +37,18 @@ export const SPRINT_CONFIG = Object.freeze({
   defaultDpmFallback: 4,
 });
 
-/**
- * @typedef {object} SprintTemplate
- * @property {string} id
- * @property {string} name
- * @property {import("./types.js").SprintGoalType} type
- * @property {number} value
- * @property {import("./types.js").SprintPace} pace
- * @property {"exp_pct" | "kills" | "mesos" | "drops"} [secondaryType]
- * @property {number} [secondaryValue]
- * @property {import("./types.js").SprintCompoundRule} [compound]
- */
+export interface SprintTemplate {
+  id: string;
+  name: string;
+  type: SprintGoalType;
+  value: number;
+  pace: SprintPace;
+  secondaryType?: SecondaryGoalType;
+  secondaryValue?: number;
+  compound?: SprintCompoundRule;
+}
 
-/** @type {readonly SprintTemplate[]} */
-export const SPRINT_TEMPLATES = Object.freeze([
+export const SPRINT_TEMPLATES: readonly SprintTemplate[] = Object.freeze([
   { id: "tpl_exp_5", name: "+5% EXP Push", type: "exp_pct", value: 5, pace: "balanced" },
   { id: "tpl_time_30", name: "30m Focused Grind", type: "time", value: 30, pace: "balanced" },
   { id: "tpl_kills_150", name: "150 Monster Hunt", type: "kills", value: 150, pace: "balanced" },
@@ -51,14 +66,8 @@ export const SPRINT_TEMPLATES = Object.freeze([
   },
 ]);
 
-/**
- * Converts a requested "+X% EXP" target into exact absolute EXP across level boundaries.
- * @param {number} startLevel
- * @param {number} currentExpInLevel
- * @param {number} pctDelta
- * @returns {number}
- */
-export function expForPercentDelta(startLevel, currentExpInLevel, pctDelta) {
+/** Converts a requested "+X% EXP" target into exact absolute EXP across level boundaries. */
+export function expForPercentDelta(startLevel: number, currentExpInLevel: number, pctDelta: number): number {
   let lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL - 1, Math.floor(Number(startLevel) || 1)));
   let remPct = Math.max(0.1, Number(pctDelta) || 0);
   let curExp = Math.max(0, Number(currentExpInLevel) || 0);
@@ -81,76 +90,65 @@ export function expForPercentDelta(startLevel, currentExpInLevel, pctDelta) {
   return Math.max(1, Math.round(totalNeeded));
 }
 
-/**
- * Creates a live target sprint object from builder inputs.
- * @param {{
- *   type?: import("./types.js").SprintGoalType,
- *   value?: number,
- *   level?: number,
- *   totalExp?: number,
- *   pace?: import("./types.js").SprintPace,
- *   compound?: import("./types.js").SprintCompoundRule,
- *   secondaryType?: "exp_pct" | "kills" | "mesos" | "drops",
- *   secondaryValue?: number,
- *   mobId?: number | string | null,
- *   mobName?: string | null,
- *   mapId?: number | string | null,
- *   mapName?: string | null,
- *   name?: string,
- * }} opts
- * @returns {import("./types.js").TargetSprint}
- */
-export function createTargetSprint(opts) {
-  /** @type {import("./types.js").SprintGoalType} */
-  const type = opts.type || "exp_pct";
+export interface CreateTargetSprintOptions {
+  type?: SprintGoalType;
+  value?: number;
+  level?: number;
+  totalExp?: number;
+  pace?: SprintPace;
+  compound?: SprintCompoundRule;
+  secondaryType?: SecondaryGoalType;
+  secondaryValue?: number;
+  mobId?: number | string | null;
+  mobName?: string | null;
+  mapId?: number | string | null;
+  mapName?: string | null;
+  name?: string;
+}
+
+export function createTargetSprint(opts: CreateTargetSprintOptions): TargetSprint {
+  const type: SprintGoalType = opts.type || "exp_pct";
   const value = Math.max(1, Number(opts.value) || 1);
   const level = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(opts.level) || 1));
   const totalExp = Math.max(0, Number(opts.totalExp) || 0);
-  /** @type {import("./types.js").SprintPace} */
-  const pace = opts.pace || "balanced";
-  /** @type {import("./types.js").SprintCompoundRule} */
-  const compound = opts.compound === "any" ? "any" : "all";
+  const pace: SprintPace = opts.pace || "balanced";
+  const compound: SprintCompoundRule = opts.compound === "any" ? "any" : "all";
   const mobId = opts.mobId != null && opts.mobId !== "" ? Number(opts.mobId) : null;
   const mobName = opts.mobName || null;
   const mapId = opts.mapId != null && opts.mapId !== "" ? Number(opts.mapId) : null;
   const mapName = opts.mapName || null;
 
-  /**
-   * @param {"exp_pct" | "time" | "kills" | "mesos" | "drops"} gType
-   * @param {number} gVal
-   * @returns {import("./types.js").SprintGoal}
-   */
-  const makeGoal = (gType, gVal) => {
-    if (gType === "exp_pct") {
-      return {
-        type: "exp_pct",
-        targetPct: gVal,
-        targetExp: expForPercentDelta(level, totalExp, gVal),
-        label: `+${gVal}% EXP`,
-      };
+  const makeGoal = (gType: Exclude<SprintGoalType, "mix">, gVal: number): SprintGoal => {
+    switch (gType) {
+      case "exp_pct":
+        return {
+          type: "exp_pct",
+          targetPct: gVal,
+          targetExp: expForPercentDelta(level, totalExp, gVal),
+          label: `+${gVal}% EXP`,
+        };
+      case "time":
+        return { type: "time", targetMs: gVal * SPRINT_CONFIG.msPerMin, label: `${gVal} min active` };
+      case "kills":
+        return {
+          type: "kills",
+          targetKills: gVal,
+          mobId,
+          mobName,
+          label: mobName ? `${gVal}× ${mobName}` : `${gVal} kills`,
+        };
+      case "mesos":
+        return { type: "mesos", targetMesos: gVal, label: `${formatCompact(gVal)} mesos` };
+      case "drops":
+        return { type: "drops", targetDrops: gVal, label: `${gVal} drops` };
+      default:
+        return assertNever(gType);
     }
-    if (gType === "time") {
-      return { type: "time", targetMs: gVal * SPRINT_CONFIG.msPerMin, label: `${gVal} min active` };
-    }
-    if (gType === "kills") {
-      return {
-        type: "kills",
-        targetKills: gVal,
-        mobId,
-        mobName,
-        label: mobName ? `${gVal}× ${mobName}` : `${gVal} kills`,
-      };
-    }
-    if (gType === "mesos") {
-      return { type: "mesos", targetMesos: gVal, label: `${formatCompact(gVal)} mesos` };
-    }
-    return { type: "drops", targetDrops: gVal, label: `${gVal} drops` };
   };
 
-  /** @type {import("./types.js").SprintGoal[]} */
-  const goals = [makeGoal(type === "mix" ? "time" : type, value)];
+  const goals: SprintGoal[] = [makeGoal(type === "mix" ? "time" : type, value)];
   if (type === "mix") {
-    const secType = opts.secondaryType || "exp_pct";
+    const secType: SecondaryGoalType = opts.secondaryType || "exp_pct";
     const secVal = Math.max(1, Number(opts.secondaryValue) || 3);
     goals.push(makeGoal(secType, secVal));
   }
@@ -179,24 +177,27 @@ export function createTargetSprint(opts) {
 /**
  * Estimates completion duration and difficulty for a planned target sprint.
  * Uses only exact time goals or real measured rates — never fabricates estimates when uncalibrated.
- * @param {import("./types.js").TargetSprint} sprint
- * @param {import("./types.js").MeasuredRates} [rates]
- * @returns {import("./types.js").SprintEstimate}
  */
-export function estimateSession(sprint, rates = {}) {
-  /** @type {Array<number | null>} */
-  const minsPerGoal = sprint.goals.map((g) => {
-    if (g.type === "time") return (g.targetMs || 0) / SPRINT_CONFIG.msPerMin;
-    if (g.type === "exp_pct") return rates.xph && rates.xph > 0 ? ((g.targetExp || 0) / rates.xph) * 60 : null;
-    if (g.type === "kills") return rates.kpm && rates.kpm > 0 ? (g.targetKills || 0) / rates.kpm : null;
-    if (g.type === "mesos") return rates.mph && rates.mph > 0 ? ((g.targetMesos || 0) / rates.mph) * 60 : null;
-    return rates.dpm && rates.dpm > 0 ? (g.targetDrops || 0) / rates.dpm : null;
+export function estimateSession(sprint: TargetSprint, rates: MeasuredRates = {}): SprintEstimate {
+  const minsPerGoal: Array<number | null> = sprint.goals.map((g) => {
+    switch (g.type) {
+      case "time":
+        return g.targetMs / SPRINT_CONFIG.msPerMin;
+      case "exp_pct":
+        return rates.xph && rates.xph > 0 ? (g.targetExp / rates.xph) * 60 : null;
+      case "kills":
+        return rates.kpm && rates.kpm > 0 ? g.targetKills / rates.kpm : null;
+      case "mesos":
+        return rates.mph && rates.mph > 0 ? (g.targetMesos / rates.mph) * 60 : null;
+      case "drops":
+        return rates.dpm && rates.dpm > 0 ? g.targetDrops / rates.dpm : null;
+      default:
+        return assertNever(g);
+    }
   });
 
-  const validMins = /** @type {number[]} */ (minsPerGoal.filter((m) => typeof m === "number" && Number.isFinite(m)));
+  const validMins = minsPerGoal.filter((m): m is number => typeof m === "number" && Number.isFinite(m));
   const allTimeOnly = sprint.goals.every((g) => g.type === "time");
-
-  // For "all" compound or single goal, every goal must have a known rate; for "any", at least one is enough.
   const canEstimate =
     sprint.goals.length > 1 && sprint.compound === "any"
       ? validMins.length > 0
@@ -215,12 +216,11 @@ export function estimateSession(sprint, rates = {}) {
   const estMins =
     sprint.goals.length > 1 && sprint.compound === "any" ? Math.min(...validMins) : Math.max(...validMins);
   const roundedMins = Math.max(1, Math.round(estMins));
-  /** @type {"Relaxed" | "Balanced" | "Ambitious"} */
-  const difficulty = roundedMins <= 20 ? "Relaxed" : roundedMins <= 45 ? "Balanced" : "Ambitious";
+  const difficulty: "Relaxed" | "Balanced" | "Ambitious" =
+    roundedMins <= 20 ? "Relaxed" : roundedMins <= 45 ? "Balanced" : "Ambitious";
   const suggestSplit = roundedMins > SPRINT_CONFIG.longSessionMins;
 
-  /** @type {string[]} */
-  const rateParts = [];
+  const rateParts: string[] = [];
   if (rates.xph && rates.xph > 0) rateParts.push(`${formatCompact(Math.round(rates.xph))} EXP/h`);
   if (rates.kpm && rates.kpm > 0) rateParts.push(`${rates.kpm.toFixed(1)} kills/m`);
   if (rates.mph && rates.mph > 0) rateParts.push(`${formatCompact(Math.round(rates.mph))} mesos/h`);
@@ -241,59 +241,59 @@ export function estimateSession(sprint, rates = {}) {
   };
 }
 
-/**
- * Evaluates live progress of the active target sprint against current HUD state.
- * @param {import("./types.js").TargetSprint | null} sprint
- * @param {Partial<import("./types.js").SessionState>} state
- * @param {number} effectiveActiveMs
- * @param {import("./types.js").MeasuredRates} [rates]
- * @returns {import("./types.js").SprintProgress | null}
- */
-export function evaluateSprintProgress(sprint, state, effectiveActiveMs, rates = {}) {
+export function evaluateSprintProgress(
+  sprint: TargetSprint | null,
+  state: Partial<SessionState>,
+  effectiveActiveMs: number,
+  rates: MeasuredRates = {}
+): SprintProgress | null {
   if (!sprint || !Array.isArray(sprint.goals) || sprint.goals.length === 0) return null;
 
-  /** @type {import("./types.js").SubGoalProgress[]} */
-  const subGoals = sprint.goals.map((g) => {
+  const subGoals: SubGoalProgress[] = sprint.goals.map((g) => {
     let cur = 0;
     let target = 1;
     let curLabel = "0";
     let targetLabel = g.label;
-    /** @type {number | null} */
-    let remMins = null;
+    let remMins: number | null = null;
 
-    if (g.type === "exp_pct") {
-      cur = Math.max(0, state.sessionExp || 0);
-      target = Math.max(1, g.targetExp || 1);
-      curLabel = `${formatCompact(cur)} EXP`;
-      targetLabel = `${formatCompact(target)} EXP (+${g.targetPct ?? 0}%)`;
-      if (rates.xph && rates.xph > 0) remMins = (Math.max(0, target - cur) / rates.xph) * 60;
-    } else if (g.type === "time") {
-      cur = Math.max(0, effectiveActiveMs || 0);
-      target = Math.max(1, g.targetMs || 1);
-      curLabel = formatDuration(cur);
-      targetLabel = formatDuration(target);
-      remMins = Math.max(0, target - cur) / SPRINT_CONFIG.msPerMin;
-    } else if (g.type === "kills") {
-      cur =
-        g.mobId != null
-          ? Number(state.killsByMob?.[g.mobId]?.count || 0)
-          : Math.max(0, state.kills || 0);
-      target = Math.max(1, g.targetKills || 1);
-      curLabel = `${cur}`;
-      targetLabel = g.label;
-      if (rates.kpm && rates.kpm > 0) remMins = Math.max(0, target - cur) / rates.kpm;
-    } else if (g.type === "mesos") {
-      cur = Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
-      target = Math.max(1, g.targetMesos || 1);
-      curLabel = formatCompact(cur);
-      targetLabel = `${formatCompact(target)} mesos`;
-      if (rates.mph && rates.mph > 0) remMins = (Math.max(0, target - cur) / rates.mph) * 60;
-    } else {
-      cur = Math.max(0, state.drops || 0);
-      target = Math.max(1, g.targetDrops || 1);
-      curLabel = `${cur}`;
-      targetLabel = `${target} drops`;
-      if (rates.dpm && rates.dpm > 0) remMins = Math.max(0, target - cur) / rates.dpm;
+    switch (g.type) {
+      case "exp_pct":
+        cur = Math.max(0, state.sessionExp || 0);
+        target = Math.max(1, g.targetExp);
+        curLabel = `${formatCompact(cur)} EXP`;
+        targetLabel = `${formatCompact(target)} EXP (+${g.targetPct}%)`;
+        if (rates.xph && rates.xph > 0) remMins = (Math.max(0, target - cur) / rates.xph) * 60;
+        break;
+      case "time":
+        cur = Math.max(0, effectiveActiveMs || 0);
+        target = Math.max(1, g.targetMs);
+        curLabel = formatDuration(cur);
+        targetLabel = formatDuration(target);
+        remMins = Math.max(0, target - cur) / SPRINT_CONFIG.msPerMin;
+        break;
+      case "kills":
+        cur = g.mobId != null ? Number(state.killsByMob?.[g.mobId]?.count || 0) : Math.max(0, state.kills || 0);
+        target = Math.max(1, g.targetKills);
+        curLabel = `${cur}`;
+        targetLabel = g.label;
+        if (rates.kpm && rates.kpm > 0) remMins = Math.max(0, target - cur) / rates.kpm;
+        break;
+      case "mesos":
+        cur = Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
+        target = Math.max(1, g.targetMesos);
+        curLabel = formatCompact(cur);
+        targetLabel = `${formatCompact(target)} mesos`;
+        if (rates.mph && rates.mph > 0) remMins = (Math.max(0, target - cur) / rates.mph) * 60;
+        break;
+      case "drops":
+        cur = Math.max(0, state.drops || 0);
+        target = Math.max(1, g.targetDrops);
+        curLabel = `${cur}`;
+        targetLabel = `${target} drops`;
+        if (rates.dpm && rates.dpm > 0) remMins = Math.max(0, target - cur) / rates.dpm;
+        break;
+      default:
+        assertNever(g);
     }
 
     const pct = Math.min(100, Math.max(0, (cur / target) * 100));
@@ -307,11 +307,9 @@ export function evaluateSprintProgress(sprint, state, effectiveActiveMs, rates =
       ? Math.max(...subGoals.map((g) => g.pct))
       : subGoals.reduce((acc, g) => acc + g.pct, 0) / subGoals.length;
 
-  /** @type {number[]} */
-  const validMins = [];
-  for (const g of subGoals) {
-    if (typeof g.remMins === "number" && Number.isFinite(g.remMins)) validMins.push(g.remMins);
-  }
+  const validMins = subGoals
+    .map((g) => g.remMins)
+    .filter((m): m is number => typeof m === "number" && Number.isFinite(m));
   let etaLabel = "ETA —";
   if (completed) {
     etaLabel = "Target Complete!";
@@ -336,13 +334,7 @@ export function evaluateSprintProgress(sprint, state, effectiveActiveMs, rates =
   };
 }
 
-/**
- * Measurable Challenge Library — strictly packet-trackable metrics (zero manual checkboxes).
- * @param {number} [level]
- * @param {import("./types.js").ChallengeMobContext} [ctx]
- * @returns {import("./types.js").ChallengeTemplate[]}
- */
-export function buildChallengeLibrary(level = 25, ctx = {}) {
+export function buildChallengeLibrary(level = 25, ctx: ChallengeMobContext = {}): ChallengeTemplate[] {
   const lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(level) || 25));
   const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
   const exp3 = Math.max(500, Math.round(reqExp * 0.03));
@@ -350,8 +342,7 @@ export function buildChallengeLibrary(level = 25, ctx = {}) {
   const mobName = ctx.mobName || null;
   const mobId = ctx.mobId ?? null;
 
-  /** @type {import("./types.js").ChallengeTemplate[]} */
-  const list = [
+  const list: ChallengeTemplate[] = [
     { id: "ch_exp_3", category: "EXP", title: "Gain +3% EXP", metric: "exp", target: exp3, unit: "EXP" },
     { id: "ch_exp_5", category: "EXP", title: "Gain +5% EXP", metric: "exp", target: exp5, unit: "EXP" },
     { id: "ch_kills_100", category: "Combat", title: "Slay 100 monsters", metric: "kills", target: 100, unit: "kills" },
@@ -380,26 +371,14 @@ export function buildChallengeLibrary(level = 25, ctx = {}) {
   return list;
 }
 
-/**
- * Wraps a challenge template into an active tracked challenge.
- * @param {import("./types.js").ChallengeTemplate} tpl
- * @returns {import("./types.js").ActiveChallenge}
- */
-function activateChallenge(tpl) {
+function activateChallenge(tpl: ChallengeTemplate): ActiveChallenge {
   return { ...tpl, progress: 0, secondaryProgress: 0, completed: false, completedAt: null, visitedMaps: [] };
 }
 
-/**
- * Generates an initial balanced set of 3 active challenges.
- * @param {number} [level]
- * @param {import("./types.js").ChallengeMobContext} [ctx]
- * @returns {import("./types.js").ActiveChallenge[]}
- */
-export function createDefaultChallenges(level = 25, ctx = {}) {
+export function createDefaultChallenges(level = 25, ctx: ChallengeMobContext = {}): ActiveChallenge[] {
   const lib = buildChallengeLibrary(level, ctx);
   const picks = ["ch_exp_5", "ch_kills_100", "ch_mesos_25k"];
-  /** @type {import("./types.js").ActiveChallenge[]} */
-  const out = [];
+  const out: ActiveChallenge[] = [];
   for (const id of picks) {
     const found = lib.find((c) => c.id === id);
     if (found) out.push(activateChallenge(found));
@@ -407,15 +386,12 @@ export function createDefaultChallenges(level = 25, ctx = {}) {
   return out;
 }
 
-/**
- * Replaces one challenge slot with an unused candidate from the library.
- * @param {import("./types.js").ActiveChallenge[]} active
- * @param {string} replaceId
- * @param {number} [level]
- * @param {import("./types.js").ChallengeMobContext} [ctx]
- * @returns {import("./types.js").ActiveChallenge[]}
- */
-export function rerollChallenge(active, replaceId, level = 25, ctx = {}) {
+export function rerollChallenge(
+  active: ActiveChallenge[],
+  replaceId: string,
+  level = 25,
+  ctx: ChallengeMobContext = {}
+): ActiveChallenge[] {
   const lib = buildChallengeLibrary(level, ctx);
   const usedIds = new Set(active.map((c) => c.id));
   const pool = lib.filter((c) => !usedIds.has(c.id));
@@ -424,17 +400,13 @@ export function rerollChallenge(active, replaceId, level = 25, ctx = {}) {
   return active.map((c) => (c.id === replaceId ? activateChallenge(next) : c));
 }
 
-/**
- * Synchronizes active challenge progress from current sprint state & returns newly completed challenges.
- * @param {import("./types.js").ActiveChallenge[]} challenges
- * @param {Partial<import("./types.js").SessionState>} state
- * @param {number} effectiveActiveMs
- * @param {number} [weeklySprintsCompleted]
- * @returns {import("./types.js").ActiveChallenge[]}
- */
-export function syncChallengesWithState(challenges, state, effectiveActiveMs, weeklySprintsCompleted = 0) {
-  /** @type {import("./types.js").ActiveChallenge[]} */
-  const newlyCompleted = [];
+export function syncChallengesWithState(
+  challenges: ActiveChallenge[],
+  state: Partial<SessionState>,
+  effectiveActiveMs: number,
+  weeklySprintsCompleted = 0
+): ActiveChallenge[] {
+  const newlyCompleted: ActiveChallenge[] = [];
   const mapsWithKills = new Set(
     (state.mapSplits || []).filter((s) => (s.kills || 0) > 0 && s.map_id != null).map((s) => s.map_id)
   );
@@ -442,22 +414,42 @@ export function syncChallengesWithState(challenges, state, effectiveActiveMs, we
 
   for (const ch of challenges) {
     if (ch.completed) continue;
-    if (ch.metric === "exp") ch.progress = Math.max(0, state.sessionExp || 0);
-    else if (ch.metric === "kills") ch.progress = Math.max(0, state.kills || 0);
-    else if (ch.metric === "mob_kills") ch.progress = ch.mobId != null ? Number(state.killsByMob?.[ch.mobId]?.count || 0) : 0;
-    else if (ch.metric === "mesos") ch.progress = Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
-    else if (ch.metric === "drops") ch.progress = Math.max(0, state.drops || 0);
-    else if (ch.metric === "maps") ch.progress = mapsWithKills.size;
-    else if (ch.metric === "active_mins") ch.progress = Math.floor((effectiveActiveMs || 0) / SPRINT_CONFIG.msPerMin);
-    else if (ch.metric === "weekly_sprints") ch.progress = weeklySprintsCompleted;
-    else if (ch.metric === "kills_and_drops") {
-      ch.progress = Math.max(0, state.kills || 0);
-      ch.secondaryProgress = Math.max(0, state.drops || 0);
+    switch (ch.metric) {
+      case "exp":
+        ch.progress = Math.max(0, state.sessionExp || 0);
+        break;
+      case "kills":
+        ch.progress = Math.max(0, state.kills || 0);
+        break;
+      case "mob_kills":
+        ch.progress = Number(state.killsByMob?.[ch.mobId]?.count || 0);
+        break;
+      case "mesos":
+        ch.progress = Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
+        break;
+      case "drops":
+        ch.progress = Math.max(0, state.drops || 0);
+        break;
+      case "maps":
+        ch.progress = mapsWithKills.size;
+        break;
+      case "active_mins":
+        ch.progress = Math.floor((effectiveActiveMs || 0) / SPRINT_CONFIG.msPerMin);
+        break;
+      case "weekly_sprints":
+        ch.progress = weeklySprintsCompleted;
+        break;
+      case "kills_and_drops":
+        ch.progress = Math.max(0, state.kills || 0);
+        ch.secondaryProgress = Math.max(0, state.drops || 0);
+        break;
+      default:
+        assertNever(ch);
     }
 
     const done =
       ch.metric === "kills_and_drops"
-        ? ch.progress >= ch.target && ch.secondaryProgress >= (ch.secondaryTarget || 1)
+        ? ch.progress >= ch.target && ch.secondaryProgress >= ch.secondaryTarget
         : ch.progress >= ch.target;
 
     if (done) {
@@ -469,39 +461,26 @@ export function syncChallengesWithState(challenges, state, effectiveActiveMs, we
   return newlyCompleted;
 }
 
-/**
- * @param {import("./types.js").ActiveChallenge} ch
- * @returns {number}
- */
-export function challengeProgressPct(ch) {
+export function challengeProgressPct(ch: ActiveChallenge): number {
   if (ch.completed) return 100;
   if (ch.metric === "kills_and_drops") {
     const p1 = Math.min(100, (ch.progress / Math.max(1, ch.target)) * 100);
-    const p2 = Math.min(100, ((ch.secondaryProgress || 0) / Math.max(1, ch.secondaryTarget || 1)) * 100);
+    const p2 = Math.min(100, ((ch.secondaryProgress || 0) / Math.max(1, ch.secondaryTarget)) * 100);
     return (p1 + p2) / 2;
   }
   return Math.min(100, Math.max(0, (ch.progress / Math.max(1, ch.target)) * 100));
 }
 
-/**
- * @param {import("./types.js").ActiveChallenge} ch
- * @returns {string}
- */
-export function challengeProgressText(ch) {
+export function challengeProgressText(ch: ActiveChallenge): string {
   if (ch.metric === "kills_and_drops") {
-    return `${ch.progress}/${ch.target} kills · ${ch.secondaryProgress || 0}/${ch.secondaryTarget || 0} drops`;
+    return `${ch.progress}/${ch.target} kills · ${ch.secondaryProgress || 0}/${ch.secondaryTarget} drops`;
   }
   const cur = ch.progress >= 1000 ? formatCompact(ch.progress) : String(ch.progress);
   const tgt = ch.target >= 1000 ? formatCompact(ch.target) : String(ch.target);
   return `${cur} / ${tgt} ${ch.unit || ""}`.trim();
 }
 
-/**
- * Renders the compact Active Challenges widget inside Live HUD.
- * @param {import("./types.js").ActiveChallenge[]} challenges
- * @returns {string}
- */
-export function renderHudChallengesHtml(challenges) {
+export function renderHudChallengesHtml(challenges: ActiveChallenge[]): string {
   if (!challenges || challenges.length === 0) {
     return `<div class="muted small">No active challenges — open Challenges to drag or add goals onto your board.</div>`;
   }
@@ -522,14 +501,11 @@ export function renderHudChallengesHtml(challenges) {
   return extra > 0 ? `${itemsHtml}<div class="hud-ch-more muted small">+${extra} more active in Challenges</div>` : itemsHtml;
 }
 
-/**
- * Renders the Challenges tab Active Board (draggable) and Filterable Library (draggable).
- * @param {import("./types.js").ActiveChallenge[]} active
- * @param {import("./types.js").ChallengeTemplate[]} library
- * @param {string} [categoryFilter]
- * @returns {{ activeHtml: string, libHtml: string }}
- */
-export function renderChallengesTabHtml(active, library, categoryFilter = "All") {
+export function renderChallengesTabHtml(
+  active: ActiveChallenge[],
+  library: ChallengeTemplate[],
+  categoryFilter = "All"
+): { activeHtml: string; libHtml: string } {
   const activeIds = new Set(active.map((c) => c.id));
   const activeHtml =
     active.length === 0
@@ -581,20 +557,31 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
   return { activeHtml, libHtml };
 }
 
+export interface SprintStoreOptions {
+  storage?: StorageLike | null;
+  keys?: { activeSprint: string; challenges: string; sprintHistory: string };
+  initialLevel?: number;
+}
+
+export interface SprintSyncResult {
+  sprintProgress: SprintProgress | null;
+  sprintJustCompleted: TargetSprint | null;
+  newlyCompletedChallenges: ActiveChallenge[];
+}
+
 /**
  * Owns Target Sprint persistence, Sprint History, Active Challenges board, and Planned Map context.
- * Pure Model/Store — zero DOM dependencies so it can be unit-tested in Node.
+ * Pure Model/Store — zero DOM dependencies.
  */
 export class SprintStore {
-  /**
-   * @param {{
-   *   storage?: import("./types.js").StorageLike | null,
-   *   keys?: { activeSprint: string, challenges: string, sprintHistory: string },
-   *   initialLevel?: number,
-   * }} [opts]
-   */
-  constructor(opts = {}) {
-    /** @type {import("./types.js").StorageLike | null} */
+  public activeSprint: TargetSprint | null;
+  public sprintHistory: SprintHistoryEntry[];
+  public activeChallenges: ActiveChallenge[];
+  public plannedMapContext: PlannedMapContext | null = null;
+  private readonly storage: StorageLike | null;
+  private readonly keys: { activeSprint: string; challenges: string; sprintHistory: string };
+
+  constructor(opts: SprintStoreOptions = {}) {
     this.storage = opts.storage ?? null;
     this.keys = opts.keys ?? {
       activeSprint: "ms_active_sprint_v1",
@@ -602,49 +589,35 @@ export class SprintStore {
       sprintHistory: "ms_sprint_history_v1",
     };
 
-    /** @type {import("./types.js").TargetSprint | null} */
-    this.activeSprint = loadJson(this.storage, this.keys.activeSprint, null);
-
-    const savedHist = loadJson(this.storage, this.keys.sprintHistory, /** @type {import("./types.js").SprintHistoryEntry[]} */ ([]));
-    /** @type {import("./types.js").SprintHistoryEntry[]} */
+    this.activeSprint = loadJson<TargetSprint | null>(this.storage, this.keys.activeSprint, null);
+    const savedHist = loadJson<SprintHistoryEntry[]>(this.storage, this.keys.sprintHistory, []);
     this.sprintHistory = Array.isArray(savedHist) ? savedHist : [];
-
-    const savedCh = loadJson(this.storage, this.keys.challenges, /** @type {import("./types.js").ActiveChallenge[] | null} */ (null));
-    /** @type {import("./types.js").ActiveChallenge[]} */
+    const savedCh = loadJson<ActiveChallenge[] | null>(this.storage, this.keys.challenges, null);
     this.activeChallenges = Array.isArray(savedCh)
       ? savedCh.slice(0, SPRINT_CONFIG.maxActiveChallenges)
       : createDefaultChallenges(opts.initialLevel ?? 25);
-
-    /** @type {import("./types.js").PlannedMapContext | null} */
-    this.plannedMapContext = null;
   }
 
-  /** @param {number} [now] */
-  getWeeklySprintCount(now = Date.now()) {
+  public getWeeklySprintCount(now = Date.now()): number {
     const cutoff = now - SPRINT_CONFIG.weekMs;
     return this.sprintHistory.filter((s) => (s.completedAt || 0) >= cutoff).length;
   }
 
-  /** @param {import("./types.js").PlannedMapContext | null} ctx */
-  setPlannedMapContext(ctx) {
+  public setPlannedMapContext(ctx: PlannedMapContext | null): void {
     this.plannedMapContext = ctx;
   }
 
-  /** @param {import("./types.js").TargetSprint} sprint */
-  startSprint(sprint) {
+  public startSprint(sprint: TargetSprint): void {
     this.activeSprint = sprint;
     saveJson(this.storage, this.keys.activeSprint, this.activeSprint);
   }
 
-  clearSprint() {
+  public clearSprint(): void {
     this.activeSprint = null;
     saveJson(this.storage, this.keys.activeSprint, null);
   }
 
-  /**
-   * Clears any completed active sprint and resets in-progress sprint-scoped challenge progress.
-   */
-  resetForNewSprint() {
+  public resetForNewSprint(): void {
     if (this.activeSprint?.completed) {
       this.clearSprint();
     }
@@ -657,26 +630,17 @@ export class SprintStore {
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
-  clearBoard() {
+  public clearBoard(): void {
     this.activeChallenges = [];
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
-  /**
-   * @param {string} replaceId
-   * @param {number} level
-   * @param {import("./types.js").ChallengeMobContext} [ctx]
-   */
-  rerollSlot(replaceId, level, ctx = {}) {
+  public rerollSlot(replaceId: string, level: number, ctx: ChallengeMobContext = {}): void {
     this.activeChallenges = rerollChallenge(this.activeChallenges, replaceId, level, ctx);
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
-  /**
-   * @param {number} level
-   * @param {import("./types.js").ChallengeMobContext} [ctx]
-   */
-  rerollAll(level, ctx = {}) {
+  public rerollAll(level: number, ctx: ChallengeMobContext = {}): void {
     const lib = buildChallengeLibrary(level, ctx);
     const shuffled = [...lib].sort(() => Math.random() - 0.5);
     const count = Math.max(
@@ -687,12 +651,7 @@ export class SprintStore {
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
-  /**
-   * Removes a single challenge from the active board by ID.
-   * @param {string} id
-   * @returns {boolean}
-   */
-  unpinChallenge(id) {
+  public unpinChallenge(id: string): boolean {
     const before = this.activeChallenges.length;
     this.activeChallenges = this.activeChallenges.filter((c) => c.id !== id);
     if (this.activeChallenges.length === before) return false;
@@ -700,14 +659,7 @@ export class SprintStore {
     return true;
   }
 
-  /**
-   * Pins a challenge from the library into the active board (up to maxActiveChallenges; replaces a completed slot when full).
-   * @param {string} id
-   * @param {number} level
-   * @param {import("./types.js").ChallengeMobContext} [ctx]
-   * @returns {boolean}
-   */
-  pinChallenge(id, level, ctx = {}) {
+  public pinChallenge(id: string, level: number, ctx: ChallengeMobContext = {}): boolean {
     if (this.activeChallenges.some((c) => c.id === id)) return false;
     const lib = buildChallengeLibrary(level, ctx);
     const pick = lib.find((c) => c.id === id);
@@ -723,21 +675,13 @@ export class SprintStore {
     return true;
   }
 
-  /**
-   * Evaluates active sprint and synchronizes challenges against live session state.
-   * @param {Partial<import("./types.js").SessionState>} sessionState
-   * @param {number} effectiveActiveMs
-   * @param {import("./types.js").MeasuredRates} rates
-   * @param {number} [now]
-   * @returns {{
-   *   sprintProgress: import("./types.js").SprintProgress | null,
-   *   sprintJustCompleted: import("./types.js").TargetSprint | null,
-   *   newlyCompletedChallenges: import("./types.js").ActiveChallenge[],
-   * }}
-   */
-  evaluateAndSync(sessionState, effectiveActiveMs, rates, now = Date.now()) {
-    /** @type {import("./types.js").TargetSprint | null} */
-    let sprintJustCompleted = null;
+  public evaluateAndSync(
+    sessionState: Partial<SessionState>,
+    effectiveActiveMs: number,
+    rates: MeasuredRates,
+    now = Date.now()
+  ): SprintSyncResult {
+    let sprintJustCompleted: TargetSprint | null = null;
     const sprintProgress = this.activeSprint
       ? evaluateSprintProgress(this.activeSprint, sessionState, effectiveActiveMs, rates)
       : null;

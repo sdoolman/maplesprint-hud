@@ -1,12 +1,9 @@
-// @ts-check
-"use strict";
+import type { ChallengeCategory } from "./types.js";
 
 /**
  * Lightweight inline SVG icon library based on Lucide Icons (MIT License).
- * Zero external CDN dependencies, identical rendering across OS/mobile, IP-safe.
+ * Zero external CDN dependencies, compile-time checked icon names, IP-safe.
  */
-
-/** @type {Record<string, string>} */
 const ICON_PATHS = {
   dices: `<rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/>`,
   grip: `<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>`,
@@ -22,10 +19,11 @@ const ICON_PATHS = {
   x: `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`,
   check: `<path d="M20 6 9 17l-5-5"/>`,
   target: `<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>`,
-};
+} as const;
 
-/** @type {Record<string, string>} */
-const CATEGORY_ICON_MAP = {
+export type IconName = keyof typeof ICON_PATHS;
+
+const CATEGORY_ICON_MAP: Record<ChallengeCategory, IconName> = {
   EXP: "sparkles",
   Combat: "swords",
   Economy: "coins",
@@ -35,25 +33,11 @@ const CATEGORY_ICON_MAP = {
   Special: "trophy",
 };
 
-/**
- * Renders an inline Lucide SVG icon string.
- * @param {string} name
- * @param {number} [size]
- * @param {string} [extraClass]
- * @returns {string}
- */
-export function iconSvg(name, size = 14, extraClass = "") {
-  const body = ICON_PATHS[name] || ICON_PATHS.sparkles;
+export function iconSvg(name: IconName, size = 14, extraClass = ""): string {
   const cls = extraClass ? `ui-icon ${extraClass}` : "ui-icon";
-  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
 }
 
-/**
- * Returns the inline SVG icon for a challenge category.
- * @param {string} category
- * @param {number} [size]
- * @returns {string}
- */
-export function categoryIconSvg(category, size = 14) {
-  return iconSvg(CATEGORY_ICON_MAP[category] || "trophy", size, "ch-cat-icon");
+export function categoryIconSvg(category: ChallengeCategory, size = 14): string {
+  return iconSvg(CATEGORY_ICON_MAP[category], size, "ch-cat-icon");
 }

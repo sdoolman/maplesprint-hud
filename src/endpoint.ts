@@ -1,6 +1,3 @@
-// @ts-check
-"use strict";
-
 export const ENDPOINT_CONFIG = Object.freeze({
   defaultUrl: "http://127.0.0.1:8080",
   defaultWgPort: 51820,
@@ -12,19 +9,40 @@ export const ENDPOINT_CONFIG = Object.freeze({
   maxReconnectMs: 15000,
 });
 
+export type EndpointUrlResult =
+  | { ok: true; httpBase: string; wsUrl: string }
+  | { ok: false; error: string };
+
+export interface EndpointStatusPayload {
+  ok?: boolean;
+  mode?: string;
+  wg_port?: number;
+  wg_handshake?: boolean;
+  outbound_ip?: string;
+  packets_relayed?: number;
+}
+
+export type EndpointProbeResult =
+  | { ok: true; invalid: false; error: null; status: EndpointStatusPayload }
+  | { ok: false; invalid: boolean; error: string; status: null };
+
+export interface EndpointClientHandlers {
+  onOpen(): void;
+  onClose(): void;
+  onError(reason: string): void;
+  onMessage(rawData: string): void;
+}
+
 /**
  * Validates and normalizes an endpoint HTTP(S) base URL and computes its matching WebSocket URL.
  * Rejects non-HTTP(S) schemes (e.g. javascript:, file:) or malformed URLs.
- * @param {string} raw
- * @param {string} [wsPath]
- * @returns {{ ok: true, httpBase: string, wsUrl: string } | { ok: false, error: string }}
  */
-export function sanitizeEndpointUrl(raw, wsPath = ENDPOINT_CONFIG.wsPath) {
+export function sanitizeEndpointUrl(raw: string, wsPath: string = ENDPOINT_CONFIG.wsPath): EndpointUrlResult {
   const trimmed = String(raw || "").trim();
   if (!trimmed) {
     return { ok: false, error: "Endpoint URL is required" };
   }
-  let parsed;
+  let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
@@ -47,11 +65,8 @@ export function sanitizeEndpointUrl(raw, wsPath = ENDPOINT_CONFIG.wsPath) {
   };
 }
 
-/**
- * Queries the local relay /status endpoint and returns typed health metadata.
- * @param {string} rawBaseUrl
- */
-export async function probeEndpoint(rawBaseUrl) {
+/** Queries the local relay /status endpoint and returns typed health metadata. */
+export async function probeEndpoint(rawBaseUrl: string): Promise<EndpointProbeResult> {
   const check = sanitizeEndpointUrl(rawBaseUrl);
   if (!check.ok) {
     return { ok: false, invalid: true, error: check.error, status: null };
@@ -61,14 +76,19 @@ export async function probeEndpoint(rawBaseUrl) {
     if (!res.ok) {
       return { ok: false, invalid: false, error: `HTTP ${res.status}`, status: null };
     }
-    const status = await res.json();
+    const status = (await res.json()) as EndpointStatusPayload;
     return { ok: true, invalid: false, error: null, status };
   } catch (err) {
-    return { ok: false, invalid: false, error: err instanceof Error ? err.message : "Unreachable", status: null };
+    return {
+      ok: false,
+      invalid: false,
+      error: err instanceof Error ? err.message : "Unreachable",
+      status: null,
+    };
   }
 }
 
-function randomWireGuardKeyB64() {
+function randomWireGuardKeyB64(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   bytes[0] &= 248;
@@ -78,12 +98,11 @@ function randomWireGuardKeyB64() {
   return btoa(bin);
 }
 
-/**
- * Fetches MapleSprint.conf from the running endpoint relay, or builds a valid WireGuard template matching its WG port.
- * @param {string} rawBaseUrl
- * @param {number} [fallbackWgPort]
- */
-export async function fetchWireGuardConf(rawBaseUrl, fallbackWgPort = ENDPOINT_CONFIG.defaultWgPort) {
+/** Fetches MapleSprint.conf from the running endpoint relay, or builds a valid WireGuard template. */
+export async function fetchWireGuardConf(
+  rawBaseUrl: string,
+  fallbackWgPort: number = ENDPOINT_CONFIG.defaultWgPort
+): Promise<string> {
   const check = sanitizeEndpointUrl(rawBaseUrl);
   if (check.ok) {
     try {
@@ -110,33 +129,24 @@ export async function fetchWireGuardConf(rawBaseUrl, fallbackWgPort = ENDPOINT_C
 
 /** Manages the resilient WebSocket link to the endpoint relay with sanitized URLs and backoff. */
 export class EndpointClient {
-  /**
-   * @param {{
-   *   onOpen: () => void,
-   *   onClose: () => void,
-   *   onError: (reason: string) => void,
-   *   onMessage: (rawData: string) => void,
-   * }} handlers
-   * @param {typeof ENDPOINT_CONFIG} [config]
-   */
-  constructor(handlers, config = ENDPOINT_CONFIG) {
+  private readonly handlers: EndpointClientHandlers;
+  private readonly config: typeof ENDPOINT_CONFIG;
+  private ws: WebSocket | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnectDelayMs: number;
+  private lastRawUrl = "";
+
+  constructor(handlers: EndpointClientHandlers, config: typeof ENDPOINT_CONFIG = ENDPOINT_CONFIG) {
     this.handlers = handlers;
     this.config = config;
-    /** @type {WebSocket | null} */
-    this.ws = null;
-    /** @type {number | null} */
-    this.reconnectTimer = null;
-    /** @type {number} */
     this.reconnectDelayMs = config.minReconnectMs;
-    this.lastRawUrl = "";
   }
 
-  isOpen() {
+  public isOpen(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
-  /** @param {string} rawUrl */
-  connect(rawUrl) {
+  public connect(rawUrl: string): boolean {
     this.lastRawUrl = rawUrl;
     const validated = sanitizeEndpointUrl(rawUrl, this.config.wsPath);
     if (!validated.ok) {
@@ -171,13 +181,13 @@ export class EndpointClient {
       this.handlers.onClose();
       this.scheduleReconnect();
     };
-    this.ws.onmessage = (e) => {
+    this.ws.onmessage = (e: MessageEvent) => {
       if (typeof e.data === "string") this.handlers.onMessage(e.data);
     };
     return true;
   }
 
-  scheduleReconnect() {
+  private scheduleReconnect(): void {
     if (this.reconnectTimer !== null || !this.lastRawUrl) return;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
