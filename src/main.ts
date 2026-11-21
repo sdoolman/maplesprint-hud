@@ -517,8 +517,9 @@ function renderInventory(activeSec: number): void {
   mesosEl.classList.toggle("gold", netMesos >= 0);
   npcValueTagEl.textContent =
     supplyCost > 0
-      ? `Gross: +${formatCompact(grossMesos)} · Pots: -${formatCompact(supplyCost)}`
-      : `Gross: +${formatCompact(grossMesos)} (NPC +${formatCompact(state.npcLootValue)})`;
+      ? `Gross +${formatCompact(grossMesos)} · -${formatCompact(supplyCost)}`
+      : `Gross +${formatCompact(grossMesos)}`;
+  npcValueTagEl.title = `Looted: ${state.mesos.toLocaleString()} · NPC Drops: +${state.npcLootValue.toLocaleString()} · Supplies: -${supplyCost.toLocaleString()}`;
   mesoSubEl.textContent = `${netPerHr < 0 ? `-${Math.abs(netPerHr).toLocaleString()}` : netPerHr.toLocaleString()} net / hr`;
 
   dropsEl.textContent = state.drops.toLocaleString();
