@@ -95,8 +95,38 @@ export function createSessionState(
 
 export interface SessionModelOptions {
   storage?: StorageLike | null;
-  keys?: { level: string; job: string; splits: string };
+  keys?: { level: string; job: string; splits: string; liveSession?: string };
   defaultWgPort?: number;
+}
+
+interface PersistedLiveSnapshot {
+  savedAt: number;
+  startTs: number | null;
+  activeMs: number;
+  lastActiveTs: number | null;
+  sessionExp: number;
+  lastExp: number;
+  totalExp: number;
+  level: number | null;
+  job: number | null;
+  kills: number;
+  killsByMob: Record<number, { count: number; exp: number }>;
+  lastMobId: number | null;
+  mesos: number;
+  npcLootValue: number;
+  drops: number;
+  dropsByItem: Record<number, number>;
+  lastItemId: number | null;
+  hp: number | null;
+  mp: number | null;
+  maxHp: number | null;
+  maxMp: number | null;
+  damageTaken: number;
+  damageDealt: number;
+  mapId: number | null;
+  ch: number | null;
+  events: number;
+  currentSplitStartedTs: number | null;
 }
 
 export interface ApplyEventResult {
@@ -114,21 +144,95 @@ export interface ApplyEventResult {
 export class SessionModel {
   public readonly state: SessionState;
   private readonly storage: StorageLike | null;
-  private readonly keys: { level: string; job: string; splits: string };
+  private readonly keys: { level: string; job: string; splits: string; liveSession: string };
   private readonly defaultWgPort: number;
   private pendingKillMobId: number | null = null;
   private pendingKillTs: number | null = null;
 
   constructor(opts: SessionModelOptions = {}) {
     this.storage = opts.storage ?? null;
-    this.keys = opts.keys ?? {
-      level: "ms_char_level",
-      job: "ms_char_job",
-      splits: "ms_map_splits",
+    this.keys = {
+      level: opts.keys?.level ?? "ms_char_level",
+      job: opts.keys?.job ?? "ms_char_job",
+      splits: opts.keys?.splits ?? "ms_map_splits",
+      liveSession: opts.keys?.liveSession ?? "ms_live_session_v1",
     };
     this.defaultWgPort = opts.defaultWgPort ?? SESSION_CONFIG.defaultWgPort;
     const savedSplits = loadJson<MapSplit[]>(this.storage, this.keys.splits, []);
-    this.state = createSessionState(null, null, Array.isArray(savedSplits) ? savedSplits : [], this.defaultWgPort);
+    const splits = Array.isArray(savedSplits) ? savedSplits : [];
+    this.state = createSessionState(null, null, splits, this.defaultWgPort);
+    this.restoreLiveSnapshot();
+  }
+
+  private restoreLiveSnapshot(): void {
+    const snap = loadJson<PersistedLiveSnapshot | null>(this.storage, this.keys.liveSession, null);
+    if (!snap || typeof snap !== "object") return;
+    if (typeof snap.level === "number" && snap.level >= 1 && snap.level <= MAX_CLASSIC_LEVEL) {
+      this.state.level = Math.floor(snap.level);
+      if (typeof snap.job === "number" && snap.job >= 0) {
+        this.state.job = normalizeJobForLevel(snap.job, this.state.level);
+      }
+    }
+    this.state.startTs = snap.startTs ?? null;
+    this.state.activeMs = Number(snap.activeMs) || 0;
+    this.state.lastActiveTs = snap.lastActiveTs ?? null;
+    this.state.sessionExp = Number(snap.sessionExp) || 0;
+    this.state.lastExp = Number(snap.lastExp) || 0;
+    this.state.totalExp = Number(snap.totalExp) || 0;
+    this.state.kills = Number(snap.kills) || 0;
+    this.state.killsByMob = snap.killsByMob && typeof snap.killsByMob === "object" ? snap.killsByMob : {};
+    this.state.lastMobId = snap.lastMobId ?? null;
+    this.state.mesos = Number(snap.mesos) || 0;
+    this.state.npcLootValue = Number(snap.npcLootValue) || 0;
+    this.state.drops = Number(snap.drops) || 0;
+    this.state.dropsByItem = snap.dropsByItem && typeof snap.dropsByItem === "object" ? snap.dropsByItem : {};
+    this.state.lastItemId = snap.lastItemId ?? null;
+    this.state.hp = snap.hp ?? null;
+    this.state.mp = snap.mp ?? null;
+    this.state.maxHp = snap.maxHp ?? null;
+    this.state.maxMp = snap.maxMp ?? null;
+    this.state.damageTaken = Number(snap.damageTaken) || 0;
+    this.state.damageDealt = Number(snap.damageDealt) || 0;
+    this.state.mapId = snap.mapId ?? null;
+    this.state.ch = snap.ch ?? null;
+    this.state.events = Number(snap.events) || 0;
+    if (snap.currentSplitStartedTs != null) {
+      this.state.currentSplit =
+        this.state.mapSplits.find((s) => s.started_ts === snap.currentSplitStartedTs) ?? null;
+    }
+  }
+
+  public saveLiveSnapshot(): void {
+    const snap: PersistedLiveSnapshot = {
+      savedAt: Date.now(),
+      startTs: this.state.startTs,
+      activeMs: this.state.activeMs,
+      lastActiveTs: this.state.lastActiveTs,
+      sessionExp: this.state.sessionExp,
+      lastExp: this.state.lastExp,
+      totalExp: this.state.totalExp,
+      level: this.state.level,
+      job: this.state.job,
+      kills: this.state.kills,
+      killsByMob: this.state.killsByMob,
+      lastMobId: this.state.lastMobId,
+      mesos: this.state.mesos,
+      npcLootValue: this.state.npcLootValue,
+      drops: this.state.drops,
+      dropsByItem: this.state.dropsByItem,
+      lastItemId: this.state.lastItemId,
+      hp: this.state.hp,
+      mp: this.state.mp,
+      maxHp: this.state.maxHp,
+      maxMp: this.state.maxMp,
+      damageTaken: this.state.damageTaken,
+      damageDealt: this.state.damageDealt,
+      mapId: this.state.mapId,
+      ch: this.state.ch,
+      events: this.state.events,
+      currentSplitStartedTs: this.state.currentSplit?.started_ts ?? null,
+    };
+    saveJson(this.storage, this.keys.liveSession, snap);
   }
 
   public saveSplits(): void {
@@ -317,14 +421,16 @@ export class SessionModel {
     if (this.state.mapId !== null) {
       this.ensureCurrentSplit(this.state.mapId, this.state.ch, now);
     }
+    this.saveLiveSnapshot();
   }
 
   public hardReset(): void {
     this.clearPendingKill();
     Object.assign(
       this.state,
-      createSessionState(this.state.level, this.state.job, this.state.mapSplits, this.defaultWgPort)
+      createSessionState(null, null, this.state.mapSplits, this.defaultWgPort)
     );
+    saveJson(this.storage, this.keys.liveSession, null);
   }
 
   public applyInit(
@@ -360,6 +466,7 @@ export class SessionModel {
       if (splitsMerged) this.saveSplits();
     }
     if (this.state.mapId !== null) this.ensureCurrentSplit(this.state.mapId, this.state.ch, now);
+    this.saveLiveSnapshot();
     return { ...prog, splitsMerged };
   }
 
@@ -522,6 +629,7 @@ export class SessionModel {
       }
     }
 
+    this.saveLiveSnapshot();
     return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
   }
 }

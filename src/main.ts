@@ -214,7 +214,7 @@ const sprintStore = new SprintStore({
 const codecLoader = new CodecLoader();
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121g", import.meta.url).href);
+const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121h", import.meta.url).href);
 
 const db: CatalogData = {
   maps: {},

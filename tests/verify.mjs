@@ -691,7 +691,18 @@ test("SessionModel (MVC Model): telemetry ingestion, self/party damage, loot NPC
   const lvlProg = model.computeLevelProgress(100_000);
   assert.ok(lvlProg.pct > 0 && lvlProg.expDetail.includes("to Lv.33"));
 
-  // Soft reset clears sprint counters but preserves character & map
+  // Browser reload (F5 mid-game) seamlessly restores live session & character state
+  const reloadedModel = new SessionModel({ storage });
+  assert.equal(reloadedModel.state.level, 32);
+  assert.equal(reloadedModel.state.job, 110);
+  assert.equal(reloadedModel.state.totalExp, 50_150);
+  assert.equal(reloadedModel.state.mapId, 10003090);
+  assert.equal(reloadedModel.state.kills, 3);
+  assert.equal(reloadedModel.state.drops, 3);
+  assert.equal(reloadedModel.state.mesos, 500);
+  assert.equal(reloadedModel.state.currentSplit?.map_id, 10003090);
+
+  // Soft reset clears sprint counters but preserves character & map (and persists across reload)
   model.softReset(30_000);
   assert.equal(model.state.sessionExp, 0);
   assert.equal(model.state.kills, 0);
@@ -705,6 +716,12 @@ test("SessionModel (MVC Model): telemetry ingestion, self/party damage, loot NPC
   assert.equal(model.state.mapId, 10003090);
   assert.equal(model.state.ch, 5);
   assert.equal(model.state.mapSplits.length, 2, "Soft reset starts a fresh split while keeping history");
+
+  // Hard reset clears persisted snapshot back to Lv. N/A
+  model.hardReset();
+  const afterHard = new SessionModel({ storage });
+  assert.equal(afterHard.state.level, null);
+  assert.equal(afterHard.state.job, null);
 });
 
 test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekly counter, pin/reroll, and resetForNewSprint", () => {
