@@ -216,10 +216,16 @@ export function buildGuideIndex(maps, mobs) {
     let hasPoisonWeak = false;
     let hasIceWeak = false;
     let hasLightningWeak = false;
+    let hasBoss = false;
 
     for (const [mobIdStr, count] of Object.entries(countsByMob)) {
       const mob = mobs[Number(mobIdStr)];
-      if (!mob || !mob.level || !mob.exp || mob.boss) continue;
+      if (!mob) continue;
+      if (mob.boss) {
+        hasBoss = true;
+        continue;
+      }
+      if (!mob.level || !mob.exp) continue;
       const hp = Math.max(1, Number(mob.hp) || 1);
       const elems = mob.elements || {};
       const undead = Boolean(mob.undead);
@@ -300,6 +306,7 @@ export function buildGuideIndex(maps, mobs) {
       hasFpResist,
       dominantIlWeak,
       hasIlResist,
+      hasBoss,
       mobs: mobDetails,
     });
   }

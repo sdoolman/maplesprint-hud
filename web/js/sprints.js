@@ -2,10 +2,13 @@
 "use strict";
 
 import { CLASSIC_EXP_TABLE, MAX_CLASSIC_LEVEL, escapeHtml, formatCompact, formatDuration } from "./constants.js";
+import { categoryIconSvg, iconSvg } from "./icons.js";
 import { loadJson, saveJson } from "./session-model.js";
 
 export const SPRINT_CONFIG = Object.freeze({
-  maxActiveChallenges: 3,
+  maxActiveChallenges: 10,
+  defaultBoardSize: 3,
+  maxHudChallengesPreview: 6,
   longSessionMins: 60,
   msPerMin: 60_000,
   msPerHour: 3_600_000,
@@ -500,24 +503,27 @@ export function challengeProgressText(ch) {
  */
 export function renderHudChallengesHtml(challenges) {
   if (!challenges || challenges.length === 0) {
-    return `<div class="muted small">No active challenges — open Challenges to pin up to 3.</div>`;
+    return `<div class="muted small">No active challenges — open Challenges to drag or add goals onto your board.</div>`;
   }
-  return challenges
+  const visible = challenges.slice(0, SPRINT_CONFIG.maxHudChallengesPreview);
+  const extra = challenges.length - visible.length;
+  const itemsHtml = visible
     .map((ch) => {
       const pct = challengeProgressPct(ch);
       return `<div class="hud-ch-item ${ch.completed ? "done" : ""}">
         <div class="hud-ch-top">
-          <span class="hud-ch-title">${ch.completed ? "✓ " : ""}${escapeHtml(ch.title)}</span>
+          <span class="hud-ch-title">${ch.completed ? iconSvg("check", 13, "done-icon") : categoryIconSvg(ch.category, 13)}<span>${escapeHtml(ch.title)}</span></span>
           <span class="hud-ch-val num">${escapeHtml(challengeProgressText(ch))}</span>
         </div>
         <div class="mini-track"><div class="mini-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
       </div>`;
     })
     .join("");
+  return extra > 0 ? `${itemsHtml}<div class="hud-ch-more muted small">+${extra} more active in Challenges</div>` : itemsHtml;
 }
 
 /**
- * Renders the Challenges tab Active Board and Filterable Library.
+ * Renders the Challenges tab Active Board (draggable) and Filterable Library (draggable).
  * @param {import("./types.js").ActiveChallenge[]} active
  * @param {import("./types.js").ChallengeTemplate[]} library
  * @param {string} [categoryFilter]
@@ -527,23 +533,27 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
   const activeIds = new Set(active.map((c) => c.id));
   const activeHtml =
     active.length === 0
-      ? `<div class="muted small">Board is empty — pin up to 3 challenges from the library below or click Reroll Board.</div>`
+      ? `<div class="drop-empty">Drop challenges here from the Library below, click <strong>+ Add</strong>, or roll a fresh board.</div>`
       : active
           .map((ch) => {
             const pct = challengeProgressPct(ch);
-            return `<article class="ch-card ${ch.completed ? "done" : ""}">
+            return `<article class="ch-card ${ch.completed ? "done" : ""}" draggable="true" data-drag-source="active" data-challenge-id="${escapeHtml(ch.id)}">
         <div class="ch-card-top">
-          <div>
-            <span class="ch-cat">${escapeHtml(ch.category)}</span>
-            <h3>${ch.completed ? "✓ " : ""}${escapeHtml(ch.title)}</h3>
+          <div class="ch-card-lead">
+            <span class="drag-handle" title="Drag to Library to remove">${iconSvg("grip", 14)}</span>
+            <div class="ch-card-titles">
+              <span class="ch-cat">${categoryIconSvg(ch.category, 12)}<span>${escapeHtml(ch.category)}</span></span>
+              <h3>${ch.completed ? iconSvg("check", 14, "done-icon") : ""}<span>${escapeHtml(ch.title)}</span></h3>
+            </div>
           </div>
           <div class="ch-actions">
             <span class="num ch-pct">${Math.round(pct)}%</span>
-            <button class="pill wake" type="button" data-reroll-challenge="${escapeHtml(ch.id)}" title="Swap this challenge for another">↻ Reroll</button>
+            <button class="pill wake icon-pill" type="button" data-reroll-challenge="${escapeHtml(ch.id)}" title="Reroll this slot into a random challenge">${iconSvg("dices", 13)}<span>Reroll</span></button>
+            <button class="pill wake icon-only" type="button" data-unpin-challenge="${escapeHtml(ch.id)}" aria-label="Remove challenge" title="Remove from active board">${iconSvg("x", 13)}</button>
           </div>
         </div>
         <div class="progress-track"><div class="progress-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
-        <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${ch.completed ? "Completed" : "In Progress"}</span></div>
+        <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${ch.completed ? "Completed" : "Active"}</span></div>
       </article>`;
           })
           .join("");
@@ -552,12 +562,20 @@ export function renderChallengesTabHtml(active, library, categoryFilter = "All")
   const libHtml = filteredLib
     .map((ch) => {
       const pinned = activeIds.has(ch.id);
-      return `<div class="lib-row">
-        <div>
-          <span class="ch-cat">${escapeHtml(ch.category)}</span>
-          <strong>${escapeHtml(ch.title)}</strong>
+      return `<div class="lib-row ${pinned ? "is-active" : ""}" draggable="${pinned ? "false" : "true"}" data-drag-source="library" data-challenge-id="${escapeHtml(ch.id)}">
+        <div class="lib-row-lead">
+          <span class="drag-handle ${pinned ? "muted-handle" : ""}" title="${pinned ? "Already on active board" : "Drag to Active Board"}">${iconSvg("grip", 14)}</span>
+          <span class="lib-icon-badge">${categoryIconSvg(ch.category, 15)}</span>
+          <div class="lib-row-text">
+            <span class="ch-cat">${escapeHtml(ch.category)}</span>
+            <strong>${escapeHtml(ch.title)}</strong>
+          </div>
         </div>
-        <button class="pill wake" type="button" data-pin-challenge="${escapeHtml(ch.id)}" ${pinned ? "disabled" : ""}>${pinned ? "Active" : "+ Pin"}</button>
+        ${
+          pinned
+            ? `<div class="lib-row-actions"><span class="active-state-chip">${iconSvg("check", 12)} Active</span><button class="pill wake icon-only" type="button" data-unpin-challenge="${escapeHtml(ch.id)}" aria-label="Remove from board" title="Remove from active board">${iconSvg("x", 13)}</button></div>`
+            : `<button class="pill wake icon-pill" type="button" data-pin-challenge="${escapeHtml(ch.id)}" title="Add to active board">${iconSvg("plus", 13)}<span>Add</span></button>`
+        }
       </div>`;
     })
     .join("");
@@ -663,12 +681,29 @@ export class SprintStore {
   rerollAll(level, ctx = {}) {
     const lib = buildChallengeLibrary(level, ctx);
     const shuffled = [...lib].sort(() => Math.random() - 0.5);
-    this.activeChallenges = shuffled.slice(0, SPRINT_CONFIG.maxActiveChallenges).map(activateChallenge);
+    const count = Math.max(
+      SPRINT_CONFIG.defaultBoardSize,
+      Math.min(this.activeChallenges.length || SPRINT_CONFIG.defaultBoardSize, SPRINT_CONFIG.maxActiveChallenges)
+    );
+    this.activeChallenges = shuffled.slice(0, count).map(activateChallenge);
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
   /**
-   * Pins a challenge from the library into the active board (replacing a completed slot first).
+   * Removes a single challenge from the active board by ID.
+   * @param {string} id
+   * @returns {boolean}
+   */
+  unpinChallenge(id) {
+    const before = this.activeChallenges.length;
+    this.activeChallenges = this.activeChallenges.filter((c) => c.id !== id);
+    if (this.activeChallenges.length === before) return false;
+    saveJson(this.storage, this.keys.challenges, this.activeChallenges);
+    return true;
+  }
+
+  /**
+   * Pins a challenge from the library into the active board (up to maxActiveChallenges; replaces a completed slot when full).
    * @param {string} id
    * @param {number} level
    * @param {import("./types.js").ChallengeMobContext} [ctx]

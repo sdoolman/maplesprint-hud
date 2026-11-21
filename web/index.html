@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261121d" />
+  <link rel="stylesheet" href="css/style.css?v=20261121e" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -226,26 +226,35 @@
 
     <!-- TAB 3: CHALLENGES BOARD & LIBRARY -->
     <div id="viewChallenges" class="tab-view hidden">
-      <section class="card">
+      <section id="challengesActiveZone" class="card drop-zone">
         <div class="history-header">
           <div>
-            <h2>Active Challenges (Max 3)</h2>
-            <p class="muted">Auto-tracked from live packets. Reroll any slot anytime — no daily streak penalties.</p>
+            <div class="title-row">
+              <h2>Active Challenges</h2>
+              <span id="activeChallengesCount" class="mini-tag">0 / 10 active</span>
+            </div>
+            <p class="muted">Auto-tracked from live packets. Drag challenges here from the library (or back out to remove) — up to 10 active at once.</p>
           </div>
           <div class="top-actions">
             <span id="weeklySprintsTag" class="mini-tag">0 sprints this week</span>
-            <button id="rerollAllChallengesBtn" class="pill wake" type="button">↻ Reroll Board</button>
-            <button id="clearChallengesBtn" class="pill wake" type="button" title="Remove all active challenges from the board">✕ Clear Board</button>
+            <button id="rerollAllChallengesBtn" class="pill wake icon-pill" type="button" title="Roll a fresh set of random challenges">
+              <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/></svg>
+              <span>Reroll Board</span>
+            </button>
+            <button id="clearChallengesBtn" class="pill wake icon-pill" type="button" title="Remove all active challenges from the board">
+              <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+              <span>Clear Board</span>
+            </button>
           </div>
         </div>
         <div id="challengesActiveList" class="ch-grid"></div>
       </section>
 
-      <section class="card">
+      <section id="challengesLibraryZone" class="card drop-zone">
         <div class="history-header">
           <div>
             <h2>Challenge Library</h2>
-            <p class="muted">Every challenge below is 100% measurable from your live MapleStory telemetry.</p>
+            <p class="muted">Drag any challenge up to your Active Board, or drop an active card back here to remove it.</p>
           </div>
           <select id="challengeCategoryFilter" class="lib-filter-select" aria-label="Filter Challenge Library">
             <option value="All">All Categories</option>
@@ -427,6 +436,6 @@
       </section>
     </div>
   </main>
-  <script type="module" src="js/main.js?v=20261121d"></script>
+  <script type="module" src="js/main.js?v=20261121e"></script>
 </body>
 </html>

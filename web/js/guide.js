@@ -86,34 +86,38 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
     : Math.min(cfg.maxDensityPts, Math.round((effectiveMobs / cfg.fallbackDensitySpawns) * cfg.maxDensityPts));
 
   let classBonus = 0;
-  /** @type {Array<{ label: string, tone: "pos" | "warn" | "neutral" }>} */
+  /** @type {Array<{ label: string, tone: "pos" | "info" | "gold" | "warn" | "neutral" }>} */
   const tags = [];
+  /** @param {string} label @param {"pos" | "info" | "gold" | "warn" | "neutral"} tone */
+  const addTag = (label, tone) => {
+    if (!tags.some((t) => t.label === label)) tags.push({ label, tone });
+  };
 
   if (jobFilter === "cleric") {
     if (mapEntry.hasHolyResist) {
       classBonus = cfg.clericResistPts;
-      tags.push({ label: "Holy Resistant", tone: "warn" });
+      addTag("Holy Resistant", "warn");
     } else if (mapEntry.dominantHolyWeak ?? (mapEntry.hasUndead || mapEntry.hasHolyWeak)) {
       classBonus = cfg.clericWeakPts;
-      tags.push({ label: "Holy / Undead Weak", tone: "pos" });
+      addTag("Holy / Undead Weak", "pos");
     } else {
       classBonus = cfg.clericNeutralPts;
     }
   } else if (jobFilter === "magician_fp") {
     if (mapEntry.hasFpResist) {
       classBonus = cfg.mageResistPts;
-      tags.push({ label: "Fire/Poison Resist", tone: "warn" });
+      addTag("Fire/Poison Resist", "warn");
     } else if (mapEntry.dominantFpWeak ?? (mapEntry.hasFireWeak || mapEntry.hasPoisonWeak)) {
       classBonus = cfg.mageWeakPts;
-      tags.push({ label: "Fire / Poison Weak", tone: "pos" });
+      addTag("Fire / Poison Weak", "pos");
     }
   } else if (jobFilter === "magician_il") {
     if (mapEntry.hasIlResist) {
       classBonus = cfg.mageResistPts;
-      tags.push({ label: "Ice/Lightning Resist", tone: "warn" });
+      addTag("Ice/Lightning Resist", "warn");
     } else if (mapEntry.dominantIlWeak ?? (mapEntry.hasIceWeak || mapEntry.hasLightningWeak)) {
       classBonus = cfg.mageWeakPts;
-      tags.push({ label: "Ice / Lightning Weak", tone: "pos" });
+      addTag("Ice / Lightning Weak", "pos");
     }
   } else if (jobFilter === "magician") {
     const anyResist = Boolean(mapEntry.hasFpResist && mapEntry.hasIlResist);
@@ -122,10 +126,10 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
     );
     if (anyResist) {
       classBonus = cfg.mageResistPts;
-      tags.push({ label: "Elemental Resist", tone: "warn" });
+      addTag("Elemental Resist", "warn");
     } else if (anyWeak) {
       classBonus = cfg.mageWeakPts;
-      tags.push({ label: "Elemental Weak", tone: "pos" });
+      addTag("Elemental Weak", "pos");
     }
   } else if (jobFilter === "warrior") {
     const highDensity = hasSpatial
@@ -133,20 +137,33 @@ export function scoreMap(mapEntry, charLv, jobFilter, cfg = GUIDE_CONFIG) {
       : effectiveMobs >= cfg.warriorMinSpawns;
     if (highDensity) {
       classBonus = cfg.warriorBonusPts;
-      tags.push({ label: "High Spawn AoE", tone: "pos" });
+      addTag("High Spawn AoE", "pos");
     }
   } else if (jobFilter === "bowman" || jobFilter === "thief") {
     if (avgHpPerExp <= cfg.rangedMaxHpPerExp) {
       classBonus = cfg.rangedBonusPts;
-      tags.push({ label: "Low HP/EXP", tone: "pos" });
+      addTag("Low HP/EXP", "pos");
     }
   } else {
-    if (mapEntry.dominantHolyWeak ?? mapEntry.hasUndead) tags.push({ label: "Undead / Holy Weak", tone: "neutral" });
-    const dense = hasSpatial
-      ? mapEntry.spatialDensity >= cfg.highlightDensityMobsPerMPx
-      : effectiveMobs >= cfg.highlightDensitySpawns;
-    if (dense) tags.push({ label: "Compact Density", tone: "neutral" });
+    if (mapEntry.dominantHolyWeak ?? mapEntry.hasUndead) addTag("Undead / Holy", "info");
+    else if (mapEntry.dominantFpWeak ?? mapEntry.hasFireWeak) addTag("Fire / Poison Weak", "info");
+    else if (mapEntry.dominantIlWeak ?? (mapEntry.hasIceWeak || mapEntry.hasLightningWeak)) addTag("Ice / Lightning Weak", "info");
   }
+
+  // Universal gameplay badges (AoE, efficiency, layout, purity, sweet spot, boss)
+  const isDense = hasSpatial ? mapEntry.spatialDensity >= 18 : effectiveMobs >= 24;
+  const isAoE = hasSpatial ? mapEntry.spatialDensity >= 12 && effectiveMobs >= 14 : effectiveMobs >= 20;
+  if (avgHpPerExp <= 7.5) addTag("Top HP/EXP", "gold");
+  else if (avgHpPerExp <= 9.5) addTag("Fast EXP/HP", "pos");
+  else if (avgHpPerExp >= 18) addTag("Tanky Mobs", "warn");
+
+  if (isDense) addTag("Compact Map", "info");
+  else if (isAoE) addTag("High Spawn AoE", "pos");
+  else if (hasSpatial && mapEntry.spatialDensity < 4) addTag("Sprawling", "warn");
+
+  if (Array.isArray(mapEntry.mobs) && mapEntry.mobs.length === 1) addTag("Pure 1-Mob", "info");
+  if (Math.abs(lvDiff) <= 1) addTag("Sweet Spot Lv", "neutral");
+  if (mapEntry.hasBoss) addTag("Boss Spawn", "warn");
 
   const reasons = [];
   if (avgHpPerExp <= 10) reasons.push(`Strong HP/EXP (${avgHpPerExp})`);
@@ -274,7 +291,7 @@ function buildMapLinksHtml(mapId, safeMapName, shortHenesysLabel = false) {
 function buildGuideCardHtml(entry, rankIndex) {
   const diffLabel = entry.lvDiff > 0 ? `+${entry.lvDiff}` : `${entry.lvDiff}`;
   const safeName = escapeHtml(entry.name);
-  const topTags = (entry.tags || []).slice(0, 2);
+  const topTags = (entry.tags || []).slice(0, 3);
   const pillsHtml = topTags
     .map((/** @type {{ label: string, tone: string }} */ t) => `<span class="guide-pill ${t.tone}">${escapeHtml(t.label)}</span>`)
     .join("");

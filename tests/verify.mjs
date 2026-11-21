@@ -7,8 +7,10 @@ import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters } fro
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel } from "../web/js/constants.js";
 import { fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
+import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { SessionModel } from "../web/js/session-model.js";
 import {
+  SPRINT_CONFIG,
   SPRINT_TEMPLATES,
   SprintStore,
   buildChallengeLibrary,
@@ -163,6 +165,7 @@ test("layout CSS guards and full-width responsive layout", () => {
   assert.match(css, /\.hud-layout\s*\{/);
   assert.match(css, /\.hidden\s*\{\s*display:\s*none;\s*\}/);
   assert.match(css, /color-scheme:\s*dark;/);
+  assert.match(css, /input\[type="number"\]/, "Numerical inputs (including Map Log min-time) must be styled consistently");
 });
 
 test("public repo contains zero codec files, static ICO resource exists, safe URL validation, and zero plaintext opcodes", () => {
@@ -537,9 +540,36 @@ test("Phase 1 Challenges, Plan Sprint Here CTA, 5-tab navigation, and Live Feed 
   assert.match(hudChHtml, /hud-ch-item done/);
   const tabCh = renderChallengesTabHtml(active, lib, "Combat");
   assert.match(tabCh.activeHtml, /data-reroll-challenge=/);
+  assert.match(tabCh.activeHtml, /data-unpin-challenge=/);
+  assert.match(tabCh.activeHtml, /draggable="true"/);
+  assert.match(tabCh.activeHtml, /data-drag-source="active"/);
+  assert.match(tabCh.activeHtml, /<svg class="ui-icon"/, "Challenge cards & Reroll buttons must include Lucide SVG icons");
   assert.match(tabCh.libHtml, /data-pin-challenge=/);
+  assert.match(tabCh.libHtml, /data-drag-source="library"/);
+  assert.match(iconSvg("dices"), /<svg/);
+  assert.match(categoryIconSvg("Combat"), /<svg/);
 
-  // Guide card includes Plan Sprint Here CTA
+  // Guide card includes Plan Sprint Here CTA & richer gameplay badges
+  const scoredBossMap = scoreMap(
+    {
+      mapId: 10003090,
+      name: "Swamp I",
+      street: "Warning Street",
+      avgLevel: 21,
+      avgExp: 40,
+      avgHpPerExp: 6,
+      totalSpawns: 24,
+      spatialDensity: 20,
+      hasBoss: true,
+      mobs: [{ id: 18, name: "Jr. Necki", level: 21, exp: 40, hp: 240, count: 24 }],
+    },
+    21,
+    "all"
+  );
+  assert.ok(scoredBossMap.affinityTags.includes("Top HP/EXP"));
+  assert.ok(scoredBossMap.affinityTags.includes("Compact Map"));
+  assert.ok(scoredBossMap.affinityTags.includes("Pure 1-Mob"));
+  assert.ok(scoredBossMap.affinityTags.includes("Boss Spawn"));
   const guideHtml = renderGuideHtml({
     loaded: true,
     guideMaps: [
@@ -698,13 +728,17 @@ test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekl
   assert.equal(reloaded.activeSprint?.completed, true);
   assert.equal(reloaded.getWeeklySprintCount(115_000), 1);
 
-  // Pin replaces a completed slot first and rejects duplicates
+  // Pin appends up to maxActiveChallenges (10) and rejects duplicates; unpin removes cleanly
+  assert.equal(SPRINT_CONFIG.maxActiveChallenges, 10);
   assert.equal(reloaded.pinChallenge("ch_drops_30", 25), true);
   assert.equal(reloaded.pinChallenge("ch_drops_30", 25), false);
-  assert.equal(reloaded.activeChallenges.length, 3);
+  assert.equal(reloaded.activeChallenges.length, 4);
   assert.ok(reloaded.activeChallenges.some((c) => c.id === "ch_drops_30"));
+  assert.equal(reloaded.unpinChallenge("ch_drops_30"), true);
+  assert.equal(reloaded.unpinChallenge("ch_drops_30"), false);
+  assert.equal(reloaded.activeChallenges.length, 3);
 
-  // Reroll all maintains 3 distinct challenges
+  // Reroll all maintains distinct challenges
   reloaded.rerollAll(25);
   assert.equal(reloaded.activeChallenges.length, 3);
   assert.equal(new Set(reloaded.activeChallenges.map((c) => c.id)).size, 3);

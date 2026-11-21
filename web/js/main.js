@@ -18,6 +18,7 @@ import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.j
 import { PipOverlay } from "./pip.js";
 import { SessionModel } from "./session-model.js";
 import {
+  SPRINT_CONFIG,
   SPRINT_TEMPLATES,
   SprintStore,
   buildChallengeLibrary,
@@ -115,6 +116,9 @@ const sprintSecondaryValue = /** @type {HTMLInputElement} */ (requireEl("sprintS
 const sprintCalcEstimateEl = requireEl("sprintCalcEstimate");
 const startSprintBtn = /** @type {HTMLButtonElement} */ (requireEl("startSprintBtn"));
 
+const challengesActiveZone = requireEl("challengesActiveZone");
+const challengesLibraryZone = requireEl("challengesLibraryZone");
+const activeChallengesCount = requireEl("activeChallengesCount");
 const weeklySprintsTag = requireEl("weeklySprintsTag");
 const rerollAllChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("rerollAllChallengesBtn"));
 const clearChallengesBtn = /** @type {HTMLButtonElement} */ (requireEl("clearChallengesBtn"));
@@ -192,7 +196,7 @@ const sprintStore = new SprintStore({
 
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121d", import.meta.url).href);
+const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121e", import.meta.url).href);
 
 /** @type {import("./types.js").CatalogData} */
 const db = {
@@ -518,6 +522,7 @@ function getEffectiveGuideLevel() {
 function renderChallenges() {
   const lib = buildChallengeLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
   const weeklyCount = sprintStore.getWeeklySprintCount();
+  activeChallengesCount.textContent = `${sprintStore.activeChallenges.length} / ${SPRINT_CONFIG.maxActiveChallenges} active`;
   weeklySprintsTag.textContent = `${weeklyCount} sprint${weeklyCount === 1 ? "" : "s"} this week`;
   hudChallengesList.innerHTML = renderHudChallengesHtml(sprintStore.activeChallenges);
   if (!viewChallenges.classList.contains("hidden")) {
@@ -980,22 +985,102 @@ guideListEl.addEventListener("click", (ev) => {
 
 challengesActiveList.addEventListener("click", (ev) => {
   const target = ev.target instanceof Element ? ev.target : null;
-  const btn = target?.closest("[data-reroll-challenge]");
-  if (!btn) return;
-  const id = btn.getAttribute("data-reroll-challenge");
-  if (!id) return;
-  sprintStore.rerollSlot(id, getEffectiveGuideLevel(), getChallengeMobContext());
-  renderChallenges();
+  const rerollBtn = target?.closest("[data-reroll-challenge]");
+  if (rerollBtn) {
+    const id = rerollBtn.getAttribute("data-reroll-challenge");
+    if (!id) return;
+    sprintStore.rerollSlot(id, getEffectiveGuideLevel(), getChallengeMobContext());
+    renderChallenges();
+    return;
+  }
+  const unpinBtn = target?.closest("[data-unpin-challenge]");
+  if (unpinBtn) {
+    const id = unpinBtn.getAttribute("data-unpin-challenge");
+    if (!id) return;
+    sprintStore.unpinChallenge(id);
+    renderChallenges();
+  }
 });
 
 challengesLibraryList.addEventListener("click", (ev) => {
   const target = ev.target instanceof Element ? ev.target : null;
-  const btn = target?.closest("[data-pin-challenge]");
-  if (!btn) return;
-  const id = btn.getAttribute("data-pin-challenge");
-  if (!id) return;
+  const pinBtn = target?.closest("[data-pin-challenge]");
+  if (pinBtn) {
+    const id = pinBtn.getAttribute("data-pin-challenge");
+    if (!id) return;
+    sprintStore.pinChallenge(id, getEffectiveGuideLevel(), getChallengeMobContext());
+    renderChallenges();
+    return;
+  }
+  const unpinBtn = target?.closest("[data-unpin-challenge]");
+  if (unpinBtn) {
+    const id = unpinBtn.getAttribute("data-unpin-challenge");
+    if (!id) return;
+    sprintStore.unpinChallenge(id);
+    renderChallenges();
+  }
+});
+
+// --- Challenges Drag & Drop (Board <-> Library) ---
+/** @type {{ id: string, source: "active" | "library" } | null} */
+let draggedChallenge = null;
+
+viewChallenges.addEventListener("dragstart", (ev) => {
+  const target = ev.target instanceof Element ? ev.target : null;
+  const item = target?.closest("[data-challenge-id][data-drag-source]");
+  if (!item) return;
+  const id = item.getAttribute("data-challenge-id");
+  const src = item.getAttribute("data-drag-source");
+  if (!id || (src !== "active" && src !== "library")) return;
+  draggedChallenge = { id, source: src };
+  item.classList.add("is-dragging");
+  if (ev.dataTransfer) {
+    ev.dataTransfer.effectAllowed = "move";
+    ev.dataTransfer.setData("text/plain", `${src}:${id}`);
+  }
+});
+
+viewChallenges.addEventListener("dragend", () => {
+  draggedChallenge = null;
+  for (const el of viewChallenges.querySelectorAll(".is-dragging, .drag-over")) {
+    el.classList.remove("is-dragging", "drag-over");
+  }
+});
+
+/**
+ * Wires a drop zone to accept challenges dragged from the opposite zone.
+ * @param {HTMLElement} zoneEl
+ * @param {"active" | "library"} expectedSource
+ * @param {(id: string) => void} onDropId
+ */
+function wireChallengeDropZone(zoneEl, expectedSource, onDropId) {
+  zoneEl.addEventListener("dragover", (ev) => {
+    if (!draggedChallenge || draggedChallenge.source !== expectedSource) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    zoneEl.classList.add("drag-over");
+  });
+  zoneEl.addEventListener("dragleave", (ev) => {
+    const related = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+    if (!related || !zoneEl.contains(related)) zoneEl.classList.remove("drag-over");
+  });
+  zoneEl.addEventListener("drop", (ev) => {
+    zoneEl.classList.remove("drag-over");
+    if (!draggedChallenge || draggedChallenge.source !== expectedSource) return;
+    ev.preventDefault();
+    const { id } = draggedChallenge;
+    draggedChallenge = null;
+    onDropId(id);
+    renderChallenges();
+  });
+}
+
+wireChallengeDropZone(challengesActiveZone, "library", (id) => {
   sprintStore.pinChallenge(id, getEffectiveGuideLevel(), getChallengeMobContext());
-  renderChallenges();
+});
+
+wireChallengeDropZone(challengesLibraryZone, "active", (id) => {
+  sprintStore.unpinChallenge(id);
 });
 
 rerollAllChallengesBtn.addEventListener("click", () => {
