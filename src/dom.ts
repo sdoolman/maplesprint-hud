@@ -12,6 +12,7 @@ export interface HudElementMap {
   wgTunnelStatus: HTMLElement;
   wgTunnelSub: HTMLElement;
   endpointStatusBadge: HTMLElement;
+  getRelayLink: HTMLAnchorElement;
   outboundIpTag: HTMLElement;
   wasmNodeDetail: HTMLElement;
   resetBtn: HTMLButtonElement;

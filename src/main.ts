@@ -14,6 +14,8 @@ import { getEl } from "./dom.js";
 import {
   ENDPOINT_CONFIG,
   EndpointClient,
+  compareSemver,
+  fetchLatestRelayVersion,
   fetchWireGuardConf,
   probeEndpoint,
   sanitizeEndpointUrl,
@@ -84,6 +86,7 @@ const downloadWgConfBtn = getEl("downloadWgConfBtn");
 const wgTunnelStatus = getEl("wgTunnelStatus");
 const wgTunnelSub = getEl("wgTunnelSub");
 const endpointStatusBadge = getEl("endpointStatusBadge");
+const getRelayLink = getEl("getRelayLink");
 const outboundIpTag = getEl("outboundIpTag");
 const wasmNodeDetail = getEl("wasmNodeDetail");
 const softResetBtn = getEl("softResetBtn");
@@ -303,6 +306,14 @@ function ingestRawChunk(flow: string, seq: number, b64Data: string): void {
 
 let lastWgHandshake: boolean | null = null;
 let lastWgActiveFlows: number | null = null;
+let latestRelayVersion: string | null = null;
+
+void fetchLatestRelayVersion().then((info) => {
+  if (info?.version) {
+    latestRelayVersion = info.version;
+    void refreshEndpointStatus();
+  }
+});
 
 function applyEndpointProbeUI(result: EndpointProbeResult): void {
   if (!result.ok && result.invalid) {
@@ -316,7 +327,19 @@ function applyEndpointProbeUI(result: EndpointProbeResult): void {
   }
   if (result.ok) {
     const st = result.status;
-    endpointStatusBadge.textContent = `ONLINE (${st.mode || "relay"})`;
+    const runningVer = st.version && st.version !== "dev" ? st.version : null;
+    const updateAvailable = Boolean(latestRelayVersion && (!runningVer || compareSemver(runningVer, latestRelayVersion) < 0));
+    if (updateAvailable && latestRelayVersion) {
+      endpointStatusBadge.textContent = `ONLINE (${runningVer ?? "legacy"} → Update ${latestRelayVersion})`;
+      getRelayLink.textContent = `Update ${latestRelayVersion} ↗`;
+      getRelayLink.title = `Download newer relay ${latestRelayVersion} (currently running ${runningVer ?? "pre-versioned binary"})`;
+    } else if (runningVer) {
+      endpointStatusBadge.textContent = `ONLINE (${runningVer} · Up to date)`;
+      getRelayLink.textContent = "Get Relay ↗";
+    } else {
+      endpointStatusBadge.textContent = `ONLINE (${st.mode || "relay"})`;
+      getRelayLink.textContent = "Get Relay ↗";
+    }
     endpointStatusBadge.classList.add("online");
     connectBtn.disabled = false;
     connectBtn.textContent = endpointClient.isOpen() ? "Reconnect Endpoint" : "Connect Endpoint";

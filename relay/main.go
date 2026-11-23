@@ -39,6 +39,12 @@ const (
 	prevLogSuffix     = ".prev"
 )
 
+// Build-time version metadata injected via -ldflags "-X main.relayVersion=... -X main.relayCommit=...".
+var (
+	relayVersion = "dev"
+	relayCommit  = ""
+)
+
 // TrayMenuConfig holds localizable labels for the Windows taskbar tray context menu.
 type TrayMenuConfig struct {
 	OpenHUD string
@@ -98,16 +104,18 @@ func DefaultRelayConfig() RelayConfig {
 			OpenHUD: "Open MapleSprint HUD",
 			OpenLog: "Open Relay Log",
 			Quit:    "Quit MapleSprint Relay",
-			Tooltip: "MapleSprint Relay — Click to open HUD",
+			Tooltip: fmt.Sprintf("MapleSprint Relay %s — Click to open HUD", relayVersion),
 		},
 	}
 }
 
 // EndpointStatus is returned by GET /status for the Setup dashboard in the HUD.
 type EndpointStatus struct {
-	OK                 bool   `json:"ok"`
-	Service            string `json:"service"`
-	Mode               string `json:"mode"`
+	OK                bool   `json:"ok"`
+	Service           string `json:"service"`
+	Version           string `json:"version"`
+	Commit            string `json:"commit,omitempty"`
+	Mode              string `json:"mode"`
 	ListenAddr         string `json:"listen_addr"`
 	WGPort             int    `json:"wg_port"`
 	OutboundIP         string `json:"outbound_ip"`
@@ -392,6 +400,8 @@ func (s *EndpointServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(EndpointStatus{
 		OK:                true,
 		Service:           "maplesprint-endpoint",
+		Version:           relayVersion,
+		Commit:            relayCommit,
 		Mode:              s.mode,
 		ListenAddr:        s.listenTarget,
 		WGPort:            s.wgPort,
@@ -455,6 +465,8 @@ func startAPIServer(ctx context.Context, addr string, srvCfg *EndpointServer) {
 
 func parseFlags() RelayConfig {
 	cfg := DefaultRelayConfig()
+	showVersion := false
+	flag.BoolVar(&showVersion, "version", false, "Print relay version and exit")
 	flag.StringVar(&cfg.IfaceName, "iface", cfg.IfaceName, "WireGuard interface to capture (Linux)")
 	flag.StringVar(&cfg.ListenUDP, "listen-udp", cfg.ListenUDP, "Localhost UDP address for unprivileged packet relay")
 	flag.StringVar(&cfg.HTTPAddr, "http", cfg.HTTPAddr, "Localhost API & WebSocket address for the GitHub Pages HUD")
@@ -466,6 +478,14 @@ func parseFlags() RelayConfig {
 	flag.IntVar(&cfg.SportMin, "sport-min", cfg.SportMin, "Minimum TCP source port")
 	flag.IntVar(&cfg.SportMax, "sport-max", cfg.SportMax, "Maximum TCP source port")
 	flag.Parse()
+	if showVersion {
+		if relayCommit != "" {
+			fmt.Printf("maplesprint-endpoint %s (%s)\n", relayVersion, relayCommit)
+		} else {
+			fmt.Printf("maplesprint-endpoint %s\n", relayVersion)
+		}
+		os.Exit(0)
+	}
 	return cfg
 }
 
@@ -527,7 +547,7 @@ func main() {
 		}()
 	}
 
-	log.Printf("maplesprint-endpoint started: mode=%s listen=%s outbound_ip=%s ports=%d-%d", mode, target, physIP, sportMin, sportMax)
+	log.Printf("maplesprint-endpoint %s started: mode=%s listen=%s outbound_ip=%s ports=%d-%d", relayVersion, mode, target, physIP, sportMin, sportMax)
 
 	startAPIServer(ctx, cfg.HTTPAddr, &EndpointServer{
 		mode:           mode,

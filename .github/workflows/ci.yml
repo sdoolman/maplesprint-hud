@@ -36,27 +36,43 @@ jobs:
       - name: Build Windows (tray + icon + manifest + zip) & Linux endpoint binaries
         run: |
           mkdir -p ../dist
+          RELAY_VER="v$(tr -d ' \r\n' < VERSION)"
+          SHORT_SHA="${GITHUB_SHA::7}"
           ALLOWED_IPS="$(python3 ../scripts/fetch_allowed_ips.py)"
-          echo "Using AllowedIPs: ${ALLOWED_IPS}"
+          echo "Building relay ${RELAY_VER} (${SHORT_SHA}) with AllowedIPs: ${ALLOWED_IPS}"
+          LD_COMMON="-s -w -X 'main.wgGameAllowedIPs=${ALLOWED_IPS}' -X 'main.relayVersion=${RELAY_VER}' -X 'main.relayCommit=${SHORT_SHA}'"
           go install github.com/akavel/rsrc@v0.10.2
           "$(go env GOPATH)/bin/rsrc" -manifest app.manifest -ico assets/maplesprint.ico -o rsrc_windows_amd64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui -X 'main.wgGameAllowedIPs=${ALLOWED_IPS}'" -o ../dist/maplesprint-endpoint-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LD_COMMON} -H=windowsgui" -o ../dist/maplesprint-endpoint-windows-amd64.exe .
           rm -f rsrc_windows_amd64.syso
           zip -j ../dist/maplesprint-endpoint-windows-amd64.zip ../dist/maplesprint-endpoint-windows-amd64.exe
           rm -f ../dist/maplesprint-endpoint-windows-amd64.exe
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X 'main.wgGameAllowedIPs=${ALLOWED_IPS}'" -o ../dist/maplesprint-endpoint-linux-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X 'main.wgGameAllowedIPs=${ALLOWED_IPS}'" -o ../dist/maplesprint-endpoint-linux-arm64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LD_COMMON}" -o ../dist/maplesprint-endpoint-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LD_COMMON}" -o ../dist/maplesprint-endpoint-linux-arm64 .
           (cd ../dist && sha256sum * > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: maplesprint-endpoint-binaries
           path: dist/*
-      - name: Publish rolling 'latest' GitHub Release (Windows & Linux binaries)
+      - name: Publish versioned & rolling 'latest' GitHub Releases
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          RELAY_VER="v$(tr -d ' \r\n' < VERSION)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          REL_TAG="relay-${RELAY_VER}"
+          NOTES="Pre-built Windows (maplesprint-endpoint-windows-amd64.zip) and Linux (amd64/arm64) relay binaries for ${RELAY_VER} (${SHORT_SHA})."
+
+          if ! gh release view "${REL_TAG}" >/dev/null 2>&1; then
+            gh release create "${REL_TAG}" ../dist/* \
+              --target main \
+              --title "Endpoint Relay ${RELAY_VER}" \
+              --notes "${NOTES}"
+          fi
+
           if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "Latest Endpoint Relay (${RELAY_VER})" --notes "${NOTES}"
             gh release delete-asset latest maplesprint-endpoint-windows-amd64.exe --yes || true
             gh release delete-asset latest wg-forwarder-linux-amd64 --yes || true
             gh release delete-asset latest wg-forwarder-linux-arm64 --yes || true
@@ -64,8 +80,8 @@ jobs:
           else
             gh release create latest ../dist/* \
               --target main \
-              --title "Latest Endpoint Relay Binaries" \
-              --notes "Pre-built Windows (maplesprint-endpoint-windows-amd64.zip) and Linux (maplesprint-endpoint-linux-amd64 / arm64) relay binaries."
+              --title "Latest Endpoint Relay (${RELAY_VER})" \
+              --notes "${NOTES}"
           fi
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -115,6 +131,9 @@ jobs:
           mkdir -p _site
           cp -r web/* _site/
           if [ -d data ]; then cp -r data _site/; fi
+          RELAY_VER="v$(tr -d ' \r\n' < relay/VERSION)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          printf '{"version":"%s","commit":"%s"}\n' "${RELAY_VER}" "${SHORT_SHA}" > _site/relay-version.json
       - name: Pull pre-built codec.mjs release artifact from maple-collector
         env:
           GH_TOKEN: ${{ secrets.COLLECTOR_RELEASE_TOKEN }}

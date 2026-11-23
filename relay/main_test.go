@@ -178,7 +178,7 @@ func TestEndpointServerRoutesAndPNA(t *testing.T) {
 	if err := json.Unmarshal(recSt.Body.Bytes(), &st); err != nil {
 		t.Fatalf("invalid status JSON: %v", err)
 	}
-	if !st.OK || st.WGPort != 51821 || st.PortRange != "8484-8699" || st.OutboundIP != "192.168.1.50" {
+	if !st.OK || st.Version == "" || st.WGPort != 51821 || st.PortRange != "8484-8699" || st.OutboundIP != "192.168.1.50" {
 		t.Fatalf("unexpected status payload: %+v", st)
 	}
 

@@ -15,6 +15,8 @@ export type EndpointUrlResult =
 
 export interface EndpointStatusPayload {
   ok?: boolean;
+  version?: string;
+  commit?: string;
   mode?: string;
   wg_port?: number;
   wg_handshake?: boolean;
@@ -24,6 +26,38 @@ export interface EndpointStatusPayload {
   active_flows?: number;
   outbound_ip?: string;
   packets_relayed?: number;
+}
+
+/** Compares semver strings like "v1.2.0" vs "v1.1.9". Returns -1 if a < b, 0 if equal, 1 if a > b. */
+export function compareSemver(a: string | null | undefined, b: string | null | undefined): number {
+  const parse = (v: string | null | undefined): [number, number, number] | null => {
+    const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Fetches the latest published relay version manifest hosted alongside the HUD on GitHub Pages. */
+export async function fetchLatestRelayVersion(): Promise<{ version: string; commit: string } | null> {
+  try {
+    const res = await fetch("./relay-version.json", { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { version?: string; commit?: string };
+    if (typeof data.version === "string" && data.version.trim()) {
+      return { version: data.version.trim(), commit: String(data.commit || "").trim() };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export type EndpointProbeResult =

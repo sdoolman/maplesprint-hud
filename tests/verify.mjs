@@ -6,7 +6,7 @@ import test from "node:test";
 import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters } from "../web/js/catalog.js";
 import { CodecLoader, isCodecModule } from "../web/js/codec-loader.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
-import { fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
+import { compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { SessionModel } from "../web/js/session-model.js";
@@ -869,4 +869,14 @@ test("Phase 1.2 (R11): Consumables Spend, Net Balance, custom unit costs, persis
   assert.match(splitsHtml, /-960 pots/);
   assert.match(html, /id="suppliesUsed"/);
   assert.match(html, /id="supplyCostEditor"/);
+});
+
+test("Relay semantic versioning: relay/VERSION is valid semver and compareSemver detects updates accurately", () => {
+  const versionRaw = readFileSync(path.join(rootDir, "relay/VERSION"), "utf8").trim();
+  assert.match(versionRaw, /^\d+\.\d+\.\d+$/);
+  assert.equal(compareSemver("v1.1.0", "v1.2.0"), -1);
+  assert.equal(compareSemver("v1.2.0", "v1.2.0"), 0);
+  assert.equal(compareSemver("v1.2.1", "v1.2.0"), 1);
+  assert.equal(compareSemver(null, "v1.2.0"), -1);
+  assert.equal(compareSemver("dev", "v1.2.0"), -1);
 });
