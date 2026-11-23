@@ -491,7 +491,7 @@ function renderCombatAndVitals(activeSec: number): void {
   killsEl.textContent = String(state.kills);
   if (state.lastMobId !== null) {
     const mob = db.mobs[state.lastMobId];
-    lastMobEl.textContent = mob ? `${mob.name} (Lv.${mob.level ?? "?"})` : `Mob #${state.lastMobId}`;
+    lastMobEl.textContent = `Last: ${mob ? `${mob.name} (Lv.${mob.level ?? "?"})` : `Mob #${state.lastMobId}`}`;
   } else {
     lastMobEl.textContent = "No kills yet";
   }
@@ -575,17 +575,15 @@ function renderInventory(activeSec: number): void {
   mesoSubEl.textContent = `${netPerHr < 0 ? `-${Math.abs(netPerHr).toLocaleString()}` : netPerHr.toLocaleString()} net / hr`;
 
   dropsEl.textContent = state.drops.toLocaleString();
-  if (state.lastItemId !== null) {
-    const it = db.items[state.lastItemId];
-    dropSubEl.textContent = it ? it.name : `Item #${state.lastItemId}`;
-  } else {
-    dropSubEl.textContent = "No drops yet";
-  }
-
   const dropEntries = Object.entries(state.dropsByItem)
     .map(([id, qty]) => ({ id: Number(id), qty: Number(qty) || 0 }))
     .filter((e) => e.qty > 0)
     .sort((a, b) => b.qty - a.qty);
+  if (dropEntries.length > 0) {
+    dropSubEl.textContent = `${dropEntries.length} type${dropEntries.length === 1 ? "" : "s"} · +${formatCompact(state.npcLootValue)} NPC`;
+  } else {
+    dropSubEl.textContent = "No drops yet";
+  }
   renderBreakdownChips(dropsBreakdownEl, dropEntries, (e) => {
     const it = db.items[e.id];
     return `${it ? it.name : `Item #${e.id}`} ×${e.qty}`;
@@ -594,13 +592,6 @@ function renderInventory(activeSec: number): void {
   // R11: Supplies Used breakdown + click-to-edit unit cost
   suppliesUsedEl.textContent = state.consumablesUsed.toLocaleString();
   supplySpendTagEl.textContent = supplyCost > 0 ? `-${formatCompact(supplyCost)} mesos` : "-0 mesos";
-  if (state.lastUsedItemId !== null) {
-    const it = db.items[state.lastUsedItemId];
-    supplySubEl.textContent = `${it ? it.name : `Item #${state.lastUsedItemId}`} (click chip to set price)`;
-  } else {
-    supplySubEl.textContent = "No consumables used";
-  }
-
   const supplyEntries = Object.entries(state.consumedByItem)
     .map(([id, qty]) => {
       const numId = Number(id);
@@ -610,6 +601,11 @@ function renderInventory(activeSec: number): void {
     })
     .filter((e) => e.qty > 0)
     .sort((a, b) => b.totalCost - a.totalCost || b.qty - a.qty);
+  if (supplyEntries.length > 0) {
+    supplySubEl.textContent = "Click any item to edit unit price";
+  } else {
+    supplySubEl.textContent = "No consumables used";
+  }
 
   suppliesBreakdownEl.replaceChildren();
   for (const entry of supplyEntries.slice(0, 5)) {
