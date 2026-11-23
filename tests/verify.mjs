@@ -686,6 +686,15 @@ test("SessionModel (MVC Model): telemetry ingestion, self/party damage, loot NPC
   assert.equal(model.state.damageTaken, 100);
   assert.equal(hpRes.mpDeltaText, "-20 MP");
 
+  // Gear/Hyper Body raising HP above base max_hp must update effective maxHp (never show HP > MaxHP)
+  model.applyEvent({ type: "hp_mp", hp: 1750, mp: 260, max_hp: 1500, max_mp: 200, ts: 27_600 }, catalog);
+  assert.equal(model.state.maxHp, 1750);
+  assert.equal(model.state.maxMp, 260);
+  // When unbuffed again on CC (hp <= base max_hp), maxHp cleanly returns to base
+  model.applyEvent({ type: "hp_mp", hp: 1400, mp: 180, max_hp: 1500, max_mp: 200, ts: 27_700 }, catalog);
+  assert.equal(model.state.maxHp, 1500);
+  assert.equal(model.state.maxMp, 200);
+
   // Rolling 5m XPH & level progress
   assert.ok(model.computeRolling5mXph(27_500) > 0);
   const lvlProg = model.computeLevelProgress(100_000);

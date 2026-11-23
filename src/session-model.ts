@@ -208,6 +208,7 @@ export class SessionModel {
     this.state.mp = snap.mp ?? null;
     this.state.maxHp = snap.maxHp ?? null;
     this.state.maxMp = snap.maxMp ?? null;
+    this.syncEffectiveVitalsMax();
     this.state.damageTaken = Number(snap.damageTaken) || 0;
     this.state.damageDealt = Number(snap.damageDealt) || 0;
     this.state.mapId = snap.mapId ?? null;
@@ -257,6 +258,20 @@ export class SessionModel {
 
   public saveSplits(): void {
     saveJson(this.storage, this.keys.splits, this.state.mapSplits.slice(0, SESSION_CONFIG.maxSplits));
+  }
+
+  /** Keeps displayed Max HP/MP >= observed HP/MP when gear bonuses or Hyper Body exceed base stats. */
+  private syncEffectiveVitalsMax(): void {
+    if (this.state.hp !== null && this.state.hp > 0 && this.state.hp <= 30_000) {
+      if (this.state.maxHp === null || this.state.hp > this.state.maxHp) {
+        this.state.maxHp = this.state.hp;
+      }
+    }
+    if (this.state.mp !== null && this.state.mp > 0 && this.state.mp <= 30_000) {
+      if (this.state.maxMp === null || this.state.mp > this.state.maxMp) {
+        this.state.maxMp = this.state.mp;
+      }
+    }
   }
 
   public getSupplyCost(catalogItems: Readonly<Record<number, { price: number | null }>>): number {
@@ -501,6 +516,7 @@ export class SessionModel {
     if (d.mp != null) this.state.mp = d.mp;
     if (d.max_hp) this.state.maxHp = d.max_hp;
     if (d.max_mp) this.state.maxMp = d.max_mp;
+    this.syncEffectiveVitalsMax();
     if (d.map_id != null) this.state.mapId = d.map_id;
     if (d.channel != null) this.state.ch = d.channel;
     if (d.total_exp) this.state.totalExp = d.total_exp;
@@ -623,6 +639,7 @@ export class SessionModel {
         jobChanged = prog.jobChanged;
         if (ev.max_hp) this.state.maxHp = ev.max_hp;
         if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        this.syncEffectiveVitalsMax();
         if (typeof ev.total_exp === "number" && ev.total_exp >= 0) this.state.totalExp = ev.total_exp;
         break;
       }
@@ -633,6 +650,7 @@ export class SessionModel {
         if (ev.mp != null) this.state.mp = ev.mp;
         if (ev.max_hp) this.state.maxHp = ev.max_hp;
         if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        this.syncEffectiveVitalsMax();
         if (ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0)) {
           this.recordActiveTime(evTs);
         }
