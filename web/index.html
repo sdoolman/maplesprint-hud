@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261123a" />
+  <link rel="stylesheet" href="css/style.css?v=20261123b" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -399,19 +399,11 @@
     <div id="viewSetup" class="tab-view hidden">
       <section id="configCard" class="card config">
         <div class="config-group">
-          <div class="label">WIREGUARD + LOCAL ENDPOINT BRIDGE</div>
+          <div class="label">LOCAL BRIDGE PIPELINE (RELAY → CODEC → WIREGUARD → GAME)</div>
           <div class="bridge-grid">
             <div class="bridge-node">
               <div class="label-row">
-                <span class="label">1. WIREGUARD TUNNEL</span>
-                <a class="hs-link" href="https://www.wireguard.com/install/" target="_blank" rel="noopener noreferrer" title="Download official WireGuard client">Install WG ↗</a>
-              </div>
-              <strong id="wgTunnelStatus" class="bridge-val">Waiting…</strong>
-              <span class="sub">Split-Tunnel → Local Relay</span>
-            </div>
-            <div class="bridge-node">
-              <div class="label-row">
-                <span class="label">2. ENDPOINT RELAY</span>
+                <span class="label">1. ENDPOINT RELAY</span>
                 <a class="hs-link" href="https://github.com/sdoolman/maplesprint-hud/releases" target="_blank" rel="noopener noreferrer" title="Download endpoint relay binary">Get Relay ↗</a>
               </div>
               <strong id="endpointStatusBadge" class="bridge-val">Probing 127.0.0.1:8080…</strong>
@@ -419,11 +411,19 @@
             </div>
             <div class="bridge-node">
               <div class="label-row">
-                <span class="label">3. BROWSER CODEC</span>
+                <span class="label">2. BROWSER CODEC</span>
                 <button id="setCodecBtn" class="hs-link muted-pill" type="button" disabled title="Custom codec picker coming soon (or pass ?codec= in URL)">Set Codec ↗</button>
               </div>
               <strong id="wasmNodeDetail" class="bridge-val">Loading…</strong>
               <span class="sub">In-Browser Decoder</span>
+            </div>
+            <div class="bridge-node">
+              <div class="label-row">
+                <span class="label">3. WIREGUARD TUNNEL</span>
+                <a class="hs-link" href="https://www.wireguard.com/install/" target="_blank" rel="noopener noreferrer" title="Download official WireGuard client">Install WG ↗</a>
+              </div>
+              <strong id="wgTunnelStatus" class="bridge-val">Waiting…</strong>
+              <span id="wgTunnelSub" class="sub">Download & activate MapleSprint.conf</span>
             </div>
           </div>
           <div class="row-worker">
@@ -448,6 +448,6 @@
       </section>
     </div>
   </main>
-  <script type="module" src="js/main.js?v=20261123a"></script>
+  <script type="module" src="js/main.js?v=20261123b"></script>
 </body>
 </html>

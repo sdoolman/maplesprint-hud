@@ -10,6 +10,7 @@ export interface HudElementMap {
   dbStatus: HTMLElement;
   downloadWgConfBtn: HTMLButtonElement;
   wgTunnelStatus: HTMLElement;
+  wgTunnelSub: HTMLElement;
   endpointStatusBadge: HTMLElement;
   outboundIpTag: HTMLElement;
   wasmNodeDetail: HTMLElement;

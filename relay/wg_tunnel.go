@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -34,6 +35,7 @@ const (
 	wgChannelQueueDepth  = 512
 	maxInFlightTCPConns  = 512
 	tcpOutboundDialGrace = 8 * time.Second
+	wgHandshakeFreshSec  = 180
 	wgServerAddrStr      = "10.66.66.1"
 	wgClientCIDR         = "10.66.66.2/32"
 )
@@ -190,7 +192,14 @@ func validateForwardDest(ip netip.Addr, port uint16, wgSubnet netip.Prefix) erro
 }
 
 // attachTCPForwarder routes decrypted TCP streams from the WireGuard client out via dialer.
-func attachTCPForwarder(ctx context.Context, ipStack *stack.Stack, dialer *net.Dialer, wgSubnet netip.Prefix) {
+func attachTCPForwarder(
+	ctx context.Context,
+	ipStack *stack.Stack,
+	dialer *net.Dialer,
+	wgSubnet netip.Prefix,
+	sportMin, sportMax int,
+	activeFlows *atomic.Int64,
+) {
 	fwd := tcp.NewForwarder(ipStack, 0, maxInFlightTCPConns, func(req *tcp.ForwarderRequest) {
 		id := req.ID()
 		dstIP, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
@@ -222,7 +231,14 @@ func attachTCPForwarder(ctx context.Context, ipStack *stack.Stack, dialer *net.D
 		req.Complete(false)
 
 		tunnelConn := gonet.NewTCPConn(&wq, ep)
-		go relayBidirectional(ctx, tunnelConn, remoteConn)
+		isGamePort := int(id.LocalPort) >= sportMin && int(id.LocalPort) <= sportMax
+		go func() {
+			if isGamePort && activeFlows != nil {
+				activeFlows.Add(1)
+				defer activeFlows.Add(-1)
+			}
+			relayBidirectional(ctx, tunnelConn, remoteConn)
+		}()
 	})
 	ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, fwd.HandlePacket)
 }
@@ -261,13 +277,23 @@ func relayBidirectional(ctx context.Context, a, b net.Conn) {
 	close(done)
 }
 
+// WGTunnelTelemetry holds live WireGuard handshake freshness and traffic counters (in-memory only).
+type WGTunnelTelemetry struct {
+	Handshake       bool
+	HandshakeAgeSec int64
+	RxBytes         uint64
+	TxBytes         uint64
+	ActiveFlows     int64
+}
+
 // WGRelayEndpoint terminates WireGuard on localhost UDP, forwards game TCP via the physical NIC,
 // and mirrors game server packets to RelayHub.
 type WGRelayEndpoint struct {
-	dev        *device.Device
-	tun        *StackTUN
-	clientConf string
-	wgPort     int
+	dev         *device.Device
+	tun         *StackTUN
+	clientConf  string
+	wgPort      int
+	activeFlows atomic.Int64
 }
 
 // StartWGRelayEndpoint brings up an in-process WireGuard peer + netstack TCP forwarder.
@@ -298,13 +324,17 @@ func StartWGRelayEndpoint(ctx context.Context, cfg RelayConfig, outboundIP strin
 		hub.Broadcast(c)
 	}
 
+	endpoint := &WGRelayEndpoint{
+		wgPort: wgPort,
+	}
+
 	stackTUN, err := NewStackTUN(ctx, netip.MustParseAddr(wgServerAddrStr), onOutbound)
 	if err != nil {
 		return nil, err
 	}
 
 	dialer := NewPhysicalNICDialer(outboundIP, tcpOutboundDialGrace)
-	attachTCPForwarder(ctx, stackTUN.Stack(), dialer, wgSubnet)
+	attachTCPForwarder(ctx, stackTUN.Stack(), dialer, wgSubnet, sportMin, sportMax, &endpoint.activeFlows)
 
 	listenAP, err := netip.ParseAddrPort(cfg.ListenUDP)
 	if err != nil {
@@ -343,40 +373,55 @@ func StartWGRelayEndpoint(ctx context.Context, cfg RelayConfig, outboundIP strin
 	)
 	log.Printf("WireGuard endpoint ready on UDP :%d (server_pub=%s)", wgPort, serverKeys.PublicBase64())
 
-	return &WGRelayEndpoint{
-		dev:        dev,
-		tun:        stackTUN,
-		clientConf: clientConf,
-		wgPort:     wgPort,
-	}, nil
+	endpoint.dev = dev
+	endpoint.tun = stackTUN
+	endpoint.clientConf = clientConf
+	return endpoint, nil
 }
 
 func (w *WGRelayEndpoint) ClientConf() string {
 	return w.clientConf
 }
 
-// parseIpcHandshake checks WireGuard UAPI IpcGet output for any peer with a non-zero handshake timestamp.
-func parseIpcHandshake(ipcOut string) bool {
+// parseIpcTelemetry parses WireGuard UAPI IpcGet output and verifies handshake freshness (<= 180s).
+func parseIpcTelemetry(ipcOut string, nowSec int64) WGTunnelTelemetry {
+	res := WGTunnelTelemetry{HandshakeAgeSec: -1}
 	for _, line := range strings.Split(ipcOut, "\n") {
-		if val, ok := strings.CutPrefix(strings.TrimSpace(line), "last_handshake_time_sec="); ok {
+		trimmed := strings.TrimSpace(line)
+		if val, ok := strings.CutPrefix(trimmed, "last_handshake_time_sec="); ok {
 			if sec, err := strconv.ParseInt(val, 10, 64); err == nil && sec > 0 {
-				return true
+				age := nowSec - sec
+				if age < 0 {
+					age = 0
+				}
+				res.HandshakeAgeSec = age
+				res.Handshake = age <= wgHandshakeFreshSec
+			}
+		} else if val, ok := strings.CutPrefix(trimmed, "rx_bytes="); ok {
+			if n, err := strconv.ParseUint(val, 10, 64); err == nil {
+				res.RxBytes = n
+			}
+		} else if val, ok := strings.CutPrefix(trimmed, "tx_bytes="); ok {
+			if n, err := strconv.ParseUint(val, 10, 64); err == nil {
+				res.TxBytes = n
 			}
 		}
 	}
-	return false
+	return res
 }
 
-// HasHandshake returns true once the WireGuard client has completed a cryptographic handshake.
-func (w *WGRelayEndpoint) HasHandshake() bool {
+// Telemetry returns live WireGuard handshake freshness, byte counters, and active game flows.
+func (w *WGRelayEndpoint) Telemetry() WGTunnelTelemetry {
 	if w == nil || w.dev == nil {
-		return false
+		return WGTunnelTelemetry{HandshakeAgeSec: -1}
 	}
 	out, err := w.dev.IpcGet()
 	if err != nil {
-		return false
+		return WGTunnelTelemetry{HandshakeAgeSec: -1, ActiveFlows: w.activeFlows.Load()}
 	}
-	return parseIpcHandshake(out)
+	tel := parseIpcTelemetry(out, time.Now().Unix())
+	tel.ActiveFlows = w.activeFlows.Load()
+	return tel
 }
 
 func (w *WGRelayEndpoint) Close() {

@@ -18,6 +18,10 @@ export interface EndpointStatusPayload {
   mode?: string;
   wg_port?: number;
   wg_handshake?: boolean;
+  wg_handshake_age_sec?: number;
+  wg_rx_bytes?: number;
+  wg_tx_bytes?: number;
+  active_flows?: number;
   outbound_ip?: string;
   packets_relayed?: number;
 }

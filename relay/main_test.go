@@ -178,7 +178,7 @@ func TestEndpointServerRoutesAndPNA(t *testing.T) {
 	if err := json.Unmarshal(recSt.Body.Bytes(), &st); err != nil {
 		t.Fatalf("invalid status JSON: %v", err)
 	}
-	if !st.OK || st.WGPort != 51821 || st.PortRange != "8484-8999" || st.OutboundIP != "192.168.1.50" {
+	if !st.OK || st.WGPort != 51821 || st.PortRange != "8484-8699" || st.OutboundIP != "192.168.1.50" {
 		t.Fatalf("unexpected status payload: %+v", st)
 	}
 
@@ -434,26 +434,31 @@ func TestLoopbackBindAndHandshakeParsing(t *testing.T) {
 		t.Fatalf("expected wg-pong from ReceiveFunc, got count=%d data=%q err=%v", count, recvBufs[0][:sizes[0]], err)
 	}
 
-	// Verify IPC handshake parser & /status wg_handshake field.
-	if parseIpcHandshake("last_handshake_time_sec=0\nrx_bytes=0\n") {
-		t.Fatal("expected zero handshake timestamp to return false")
+	// Verify IPC handshake freshness parser & /status live telemetry fields.
+	if tel := parseIpcTelemetry("last_handshake_time_sec=0\nrx_bytes=0\n", 1700000200); tel.Handshake || tel.HandshakeAgeSec != -1 {
+		t.Fatalf("expected zero handshake timestamp to return false/-1, got %+v", tel)
 	}
-	if !parseIpcHandshake("public_key=abc\nlast_handshake_time_sec=1700000123\n") {
-		t.Fatal("expected non-zero handshake timestamp to return true")
+	if tel := parseIpcTelemetry("public_key=abc\nlast_handshake_time_sec=1700000180\nrx_bytes=4096\ntx_bytes=2048\n", 1700000200); !tel.Handshake || tel.HandshakeAgeSec != 20 || tel.RxBytes != 4096 || tel.TxBytes != 2048 {
+		t.Fatalf("expected fresh handshake (20s ago) with bytes, got %+v", tel)
+	}
+	if tel := parseIpcTelemetry("public_key=abc\nlast_handshake_time_sec=1700000000\n", 1700000250); tel.Handshake || tel.HandshakeAgeSec != 250 {
+		t.Fatalf("expected stale handshake (250s > 180s) to return Handshake=false, got %+v", tel)
 	}
 
 	cfg := DefaultRelayConfig()
 	srv := &EndpointServer{
-		mode:       "wireguard-netstack",
-		wgPort:     51820,
-		routes:     cfg.Routes,
-		hub:        NewRelayHub(),
-		wgStatusFn: func() bool { return true },
+		mode:   "wireguard-netstack",
+		wgPort: 51820,
+		routes: cfg.Routes,
+		hub:    NewRelayHub(),
+		wgTelemetryFn: func() WGTunnelTelemetry {
+			return WGTunnelTelemetry{Handshake: true, HandshakeAgeSec: 12, RxBytes: 1024, TxBytes: 512, ActiveFlows: 1}
+		},
 	}
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, cfg.Routes.Status, nil))
 	var st EndpointStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || !st.WGHandshake {
-		t.Fatalf("expected wg_handshake=true in /status, got %s (err=%v)", rec.Body.String(), err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || !st.WGHandshake || st.WGHandshakeAgeSec != 12 || st.ActiveFlows != 1 {
+		t.Fatalf("expected live wg telemetry in /status, got %s (err=%v)", rec.Body.String(), err)
 	}
 }

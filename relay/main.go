@@ -87,7 +87,7 @@ func DefaultRelayConfig() RelayConfig {
 		WGSubnet:    "10.66.66.0/24",
 		HUDURL:      "https://sdoolman.github.io/maplesprint-hud/",
 		SportMin:    8484,
-		SportMax:    8999,
+		SportMax:    8699,
 		Routes: RoutesConfig{
 			WebSocket:  "/ws",
 			Status:     "/status",
@@ -105,18 +105,22 @@ func DefaultRelayConfig() RelayConfig {
 
 // EndpointStatus is returned by GET /status for the Setup dashboard in the HUD.
 type EndpointStatus struct {
-	OK             bool   `json:"ok"`
-	Service        string `json:"service"`
-	Mode           string `json:"mode"`
-	ListenAddr     string `json:"listen_addr"`
-	WGPort         int    `json:"wg_port"`
-	OutboundIP     string `json:"outbound_ip"`
-	PortRange      string `json:"port_range"`
-	PacketsRelayed uint64 `json:"packets_relayed"`
-	LastPacketTs   int64  `json:"last_packet_ts"`
-	ConnectedHUDs  int    `json:"connected_huds"`
-	ConfAvailable  bool   `json:"conf_available"`
-	WGHandshake    bool   `json:"wg_handshake"`
+	OK                 bool   `json:"ok"`
+	Service            string `json:"service"`
+	Mode               string `json:"mode"`
+	ListenAddr         string `json:"listen_addr"`
+	WGPort             int    `json:"wg_port"`
+	OutboundIP         string `json:"outbound_ip"`
+	PortRange          string `json:"port_range"`
+	PacketsRelayed     uint64 `json:"packets_relayed"`
+	LastPacketTs       int64  `json:"last_packet_ts"`
+	ConnectedHUDs      int    `json:"connected_huds"`
+	ConfAvailable      bool   `json:"conf_available"`
+	WGHandshake        bool   `json:"wg_handshake"`
+	WGHandshakeAgeSec  int64  `json:"wg_handshake_age_sec"`
+	WGRxBytes          uint64 `json:"wg_rx_bytes"`
+	WGTxBytes          uint64 `json:"wg_tx_bytes"`
+	ActiveFlows        int64  `json:"active_flows"`
 }
 
 // PacketSource abstracts packet capture from a WireGuard interface or local UDP socket.
@@ -357,7 +361,7 @@ type EndpointServer struct {
 	sportMax       int
 	routes         RoutesConfig
 	hub            *RelayHub
-	wgStatusFn     func() bool
+	wgTelemetryFn  func() WGTunnelTelemetry
 }
 
 func (s *EndpointServer) Handler() http.Handler {
@@ -380,20 +384,28 @@ func (s *EndpointServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			confOK = true
 		}
 	}
+	tel := WGTunnelTelemetry{HandshakeAgeSec: -1}
+	if s.wgTelemetryFn != nil {
+		tel = s.wgTelemetryFn()
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(EndpointStatus{
-		OK:             true,
-		Service:        "maplesprint-endpoint",
-		Mode:           s.mode,
-		ListenAddr:     s.listenTarget,
-		WGPort:         s.wgPort,
-		OutboundIP:     s.outboundIP,
-		PortRange:      fmt.Sprintf("%d-%d", s.sportMin, s.sportMax),
-		PacketsRelayed: s.hub.packetsRelayed.Load(),
-		LastPacketTs:   s.hub.lastPacketTs.Load(),
-		ConnectedHUDs:  s.hub.ClientCount(),
-		ConfAvailable:  confOK,
-		WGHandshake:    s.wgStatusFn != nil && s.wgStatusFn(),
+		OK:                true,
+		Service:           "maplesprint-endpoint",
+		Mode:              s.mode,
+		ListenAddr:        s.listenTarget,
+		WGPort:            s.wgPort,
+		OutboundIP:        s.outboundIP,
+		PortRange:         fmt.Sprintf("%d-%d", s.sportMin, s.sportMax),
+		PacketsRelayed:    s.hub.packetsRelayed.Load(),
+		LastPacketTs:      s.hub.lastPacketTs.Load(),
+		ConnectedHUDs:     s.hub.ClientCount(),
+		ConfAvailable:     confOK,
+		WGHandshake:       tel.Handshake,
+		WGHandshakeAgeSec: tel.HandshakeAgeSec,
+		WGRxBytes:         tel.RxBytes,
+		WGTxBytes:         tel.TxBytes,
+		ActiveFlows:       tel.ActiveFlows,
 	})
 }
 
@@ -484,7 +496,7 @@ func main() {
 		target         string
 		wgPort         int
 		clientConfBody string
-		wgStatusFn     func() bool
+		wgTelemetryFn  func() WGTunnelTelemetry
 	)
 
 	if cfg.ListenUDP != "" {
@@ -497,7 +509,7 @@ func main() {
 		target = cfg.ListenUDP
 		wgPort = wgEndpoint.wgPort
 		clientConfBody = wgEndpoint.ClientConf()
-		wgStatusFn = wgEndpoint.HasHandshake
+		wgTelemetryFn = wgEndpoint.Telemetry
 	} else {
 		source, err := OpenRawSocketSource(cfg.IfaceName, ethPAll)
 		if err != nil {
@@ -529,7 +541,7 @@ func main() {
 		sportMax:       sportMax,
 		routes:         cfg.Routes,
 		hub:            hub,
-		wgStatusFn:     wgStatusFn,
+		wgTelemetryFn:  wgTelemetryFn,
 	})
 
 	if !cfg.NoBrowser {

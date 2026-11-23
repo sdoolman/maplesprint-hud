@@ -82,6 +82,7 @@ const connectBtn = getEl("connectBtn");
 const dbSourceSelect = getEl("dbSource");
 const downloadWgConfBtn = getEl("downloadWgConfBtn");
 const wgTunnelStatus = getEl("wgTunnelStatus");
+const wgTunnelSub = getEl("wgTunnelSub");
 const endpointStatusBadge = getEl("endpointStatusBadge");
 const outboundIpTag = getEl("outboundIpTag");
 const wasmNodeDetail = getEl("wasmNodeDetail");
@@ -300,8 +301,13 @@ function ingestRawChunk(flow: string, seq: number, b64Data: string): void {
   }
 }
 
+let lastWgHandshake: boolean | null = null;
+let lastWgActiveFlows: number | null = null;
+
 function applyEndpointProbeUI(result: EndpointProbeResult): void {
   if (!result.ok && result.invalid) {
+    lastWgHandshake = null;
+    lastWgActiveFlows = null;
     endpointStatusBadge.textContent = result.error;
     endpointStatusBadge.classList.remove("online");
     connectBtn.disabled = true;
@@ -315,26 +321,46 @@ function applyEndpointProbeUI(result: EndpointProbeResult): void {
     connectBtn.disabled = false;
     connectBtn.textContent = endpointClient.isOpen() ? "Reconnect Endpoint" : "Connect Endpoint";
     connectBtn.title = "Connect to local endpoint WebSocket";
+
     if (typeof st.wg_port === "number" && st.wg_port > 0) {
       state.observedWgPort = st.wg_port;
-      if (!state.rawChunksReceived && !((st.packets_relayed ?? 0) > 0)) {
-        if (st.wg_handshake) {
-          wgTunnelStatus.textContent = "Tunnel Ready (Launch game)";
-          wgTunnelStatus.classList.add("online");
-        } else {
-          wgTunnelStatus.textContent = `Waiting (:${st.wg_port})`;
-          wgTunnelStatus.classList.remove("online");
-        }
-      }
     }
     if (st.outbound_ip) outboundIpTag.textContent = `Outbound NIC: ${st.outbound_ip} (No-Loop)`;
-    if (typeof st.packets_relayed === "number" && st.packets_relayed > 0) {
-      wgTunnelStatus.textContent = `Active (${st.packets_relayed.toLocaleString()} pkts)`;
+
+    const hasHandshake = Boolean(st.wg_handshake);
+    const ageSec = typeof st.wg_handshake_age_sec === "number" ? st.wg_handshake_age_sec : -1;
+    const activeFlows = typeof st.active_flows === "number" ? st.active_flows : null;
+    const pkts = typeof st.packets_relayed === "number" ? st.packets_relayed : 0;
+    lastWgHandshake = hasHandshake;
+    lastWgActiveFlows = activeFlows;
+
+    if (hasHandshake) {
+      const ageLabel = ageSec >= 0 ? `${ageSec}s ago` : "live";
+      wgTunnelStatus.textContent = `Handshake OK (${ageLabel})`;
       wgTunnelStatus.classList.add("online");
+      if (activeFlows !== null && activeFlows > 0) {
+        wgTunnelSub.textContent = `${activeFlows} game flow${activeFlows === 1 ? "" : "s"} · ${pkts.toLocaleString()} pkts`;
+      } else if (activeFlows === 0) {
+        wgTunnelSub.textContent = "0 game flows — Launch game or CC once";
+      } else if (pkts > 0) {
+        wgTunnelSub.textContent = `${pkts.toLocaleString()} pkts relayed`;
+      } else {
+        wgTunnelSub.textContent = "Tunnel live — Launch game or CC once";
+      }
+    } else if (ageSec > 0) {
+      wgTunnelStatus.textContent = `Handshake Stale (${ageSec}s ago)`;
+      wgTunnelStatus.classList.remove("online");
+      wgTunnelSub.textContent = "Reactivate WG or re-download MapleSprint.conf";
+    } else {
+      wgTunnelStatus.textContent = `No Handshake (:${state.observedWgPort})`;
+      wgTunnelStatus.classList.remove("online");
+      wgTunnelSub.textContent = "Re-download & activate MapleSprint.conf";
     }
     return;
   }
 
+  lastWgHandshake = null;
+  lastWgActiveFlows = null;
   if (endpointClient.isOpen()) {
     endpointStatusBadge.textContent = "Connected (Active)";
     endpointStatusBadge.classList.add("online");
@@ -343,6 +369,9 @@ function applyEndpointProbeUI(result: EndpointProbeResult): void {
   } else {
     endpointStatusBadge.textContent = "Offline — Start relay";
     endpointStatusBadge.classList.remove("online");
+    wgTunnelStatus.textContent = "Waiting for Relay…";
+    wgTunnelStatus.classList.remove("online");
+    wgTunnelSub.textContent = "Start Relay before activating WireGuard";
     connectBtn.disabled = true;
     connectBtn.textContent = "Endpoint Offline";
     connectBtn.title = "Start the endpoint relay binary first";
@@ -689,10 +718,15 @@ function render(): void {
     currentMapName = m ? m.name : `Map #${state.mapId}`;
     mapLine.textContent = `${m ? `${m.name} (${m.street})` : `Map #${state.mapId}`} • Ch. ${state.ch ?? "?"}`;
   } else if (endpointClient.isOpen()) {
-    mapLine.textContent =
-      state.rawChunksReceived > 0
-        ? `Live stream active (${state.rawChunksReceived.toLocaleString()} segs) — change map or Ch. to detect map`
-        : "Connected — waiting for WireGuard game traffic...";
+    if (lastWgHandshake === false) {
+      mapLine.textContent = "WireGuard disconnected — Download & activate MapleSprint.conf in Setup";
+    } else if (state.rawChunksReceived > 0) {
+      mapLine.textContent = `Live stream active (${state.rawChunksReceived.toLocaleString()} segs) — Change map or Ch. once to sync character & map`;
+    } else if (lastWgHandshake === true && lastWgActiveFlows === 0) {
+      mapLine.textContent = "WireGuard handshake OK — Launch game or Change Channel (CC) once to attach";
+    } else {
+      mapLine.textContent = "Connected — waiting for WireGuard game traffic...";
+    }
   } else {
     mapLine.textContent = "Not connected";
   }
