@@ -633,3 +633,15 @@ input::placeholder { color: #7c7491; }
   color: #f87171;
   opacity: 0.9;
 }
+.breakdown-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.item-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}

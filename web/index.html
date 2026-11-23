@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261124b" />
+  <link rel="stylesheet" href="css/style.css?v=20261124c" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -445,9 +445,20 @@
             <option value="https://osmsdataexplorer.com/data/current/">OSMS Data Explorer (osmsdataexplorer.com)</option>
           </select>
         </div>
+
+        <div class="config-group divider">
+          <div class="label-row">
+            <div class="label">ITEM ICON SOURCE (OPTIONAL)</div>
+          </div>
+          <select id="iconSource">
+            <option value="none" selected>None (Text only — Default)</option>
+            <option value="henesys">Henesys.gg (henesys.gg)</option>
+          </select>
+          <p id="iconSourceNote" class="muted small">No external image requests are made.</p>
+        </div>
       </section>
     </div>
   </main>
-  <script type="module" src="js/main.js?v=20261124b"></script>
+  <script type="module" src="js/main.js?v=20261124c"></script>
 </body>
 </html>

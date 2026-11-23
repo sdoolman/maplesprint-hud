@@ -8,6 +8,8 @@ export interface HudElementMap {
   connectBtn: HTMLButtonElement;
   dbSource: HTMLSelectElement;
   dbStatus: HTMLElement;
+  iconSource: HTMLSelectElement;
+  iconSourceNote: HTMLElement;
   downloadWgConfBtn: HTMLButtonElement;
   wgTunnelStatus: HTMLElement;
   wgTunnelSub: HTMLElement;

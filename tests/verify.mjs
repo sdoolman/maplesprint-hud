@@ -8,6 +8,7 @@ import { CodecLoader, isCodecModule } from "../web/js/codec-loader.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
 import { compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
+import { ICON_SOURCES, getIconSource, isIconSourceId } from "../web/js/icon-source.js";
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { SessionModel } from "../web/js/session-model.js";
 import {
@@ -879,4 +880,24 @@ test("Relay semantic versioning: relay/VERSION is valid semver and compareSemver
   assert.equal(compareSemver("v1.2.1", "v1.2.0"), 1);
   assert.equal(compareSemver(null, "v1.2.0"), -1);
   assert.equal(compareSemver("dev", "v1.2.0"), -1);
+});
+
+test("Encapsulated icon-source provider: defaults to none, resolves Henesys 8-digit item URLs, rejects unknown/invalid inputs", () => {
+  assert.equal(ICON_SOURCES.length, 2);
+  assert.equal(isIconSourceId("none"), true);
+  assert.equal(isIconSourceId("henesys"), true);
+  assert.equal(isIconSourceId("https://evil.test/{id}.png"), false);
+
+  const def = getIconSource(null);
+  assert.equal(def.id, "none");
+  assert.equal(def.resolveItemIconUrl(2000002), null);
+
+  const henesys = getIconSource("henesys");
+  assert.equal(henesys.resolveItemIconUrl(2000002), "https://henesys.gg/datamine/items/02000002.png");
+  assert.equal(henesys.resolveItemIconUrl(4000018), "https://henesys.gg/datamine/items/04000018.png");
+  assert.equal(henesys.resolveItemIconUrl(0), null);
+  assert.equal(henesys.resolveItemIconUrl(-5), null);
+  assert.match(henesys.disclaimer, /may break/i);
+  assert.match(html, /id="iconSource"/);
+  assert.match(html, /<option value="none" selected>/);
 });

@@ -23,6 +23,7 @@ import {
 } from "./endpoint.js";
 import { FeedView, ToastView } from "./feed-view.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.js";
+import { createItemIconImg, getIconSource, type IconSourceId } from "./icon-source.js";
 import { PipOverlay } from "./pip.js";
 import { SessionModel } from "./session-model.js";
 import {
@@ -59,6 +60,7 @@ const STORAGE_KEYS = Object.freeze({
   endpoint: "ms_endpoint",
   legacyWorker: "ms_worker",
   db: "ms_db",
+  iconSource: "ms_icon_source",
   splits: "ms_map_splits",
   level: "ms_char_level",
   job: "ms_char_job",
@@ -82,6 +84,8 @@ const SPRINT_TYPE_LABELS: Record<SprintGoalType, string> = {
 const endpointInput = getEl("endpointUrl");
 const connectBtn = getEl("connectBtn");
 const dbSourceSelect = getEl("dbSource");
+const iconSourceSelect = getEl("iconSource");
+const iconSourceNote = getEl("iconSourceNote");
 const downloadWgConfBtn = getEl("downloadWgConfBtn");
 const wgTunnelStatus = getEl("wgTunnelStatus");
 const wgTunnelSub = getEl("wgTunnelSub");
@@ -558,6 +562,17 @@ supplyCostInputEl.addEventListener("keydown", (ev) => {
   else if (ev.key === "Escape") closeSupplyCostEditor();
 });
 
+let activeIconSource: IconSourceId = getIconSource(localStorage.getItem(STORAGE_KEYS.iconSource)).id;
+iconSourceSelect.value = activeIconSource;
+iconSourceNote.textContent = getIconSource(activeIconSource).disclaimer;
+iconSourceSelect.addEventListener("change", () => {
+  const src = getIconSource(iconSourceSelect.value);
+  activeIconSource = src.id;
+  localStorage.setItem(STORAGE_KEYS.iconSource, src.id);
+  iconSourceNote.textContent = src.disclaimer;
+  render();
+});
+
 function renderInventory(activeSec: number): void {
   const grossMesos = state.mesos + state.npcLootValue;
   const supplyCost = sessionModel.getSupplyCost(db.items);
@@ -584,10 +599,16 @@ function renderInventory(activeSec: number): void {
   } else {
     dropSubEl.textContent = "No drops yet";
   }
-  renderBreakdownChips(dropsBreakdownEl, dropEntries, (e) => {
-    const it = db.items[e.id];
-    return `${it ? it.name : `Item #${e.id}`} ×${e.qty}`;
-  });
+  dropsBreakdownEl.replaceChildren();
+  for (const entry of dropEntries.slice(0, 4)) {
+    const it = db.items[entry.id];
+    const chip = document.createElement("span");
+    chip.className = "breakdown-chip";
+    const icon = createItemIconImg(entry.id, activeIconSource);
+    if (icon) chip.append(icon);
+    chip.append(document.createTextNode(`${it ? it.name : `Item #${entry.id}`} ×${entry.qty}`));
+    dropsBreakdownEl.append(chip);
+  }
 
   // R11: Supplies Used breakdown + click-to-edit unit cost
   suppliesUsedEl.textContent = state.consumablesUsed.toLocaleString();
@@ -614,8 +635,10 @@ function renderInventory(activeSec: number): void {
     btn.type = "button";
     btn.className = "breakdown-chip editable";
     btn.title = "Click to override unit cost (mesos)";
+    const icon = createItemIconImg(entry.id, activeIconSource);
+    if (icon) btn.append(icon);
     const costLabel = entry.totalCost > 0 ? ` · ${formatCompact(entry.totalCost)}` : "";
-    btn.textContent = `${it ? it.name : `Item #${entry.id}`} ×${entry.qty}${costLabel} ✎`;
+    btn.append(document.createTextNode(`${it ? it.name : `Item #${entry.id}`} ×${entry.qty}${costLabel} ✎`));
     btn.addEventListener("click", () => openSupplyCostEditor(entry.id));
     suppliesBreakdownEl.append(btn);
   }
