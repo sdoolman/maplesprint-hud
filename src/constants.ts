@@ -3,76 +3,21 @@ export const AUTO_PAUSE_IDLE_MS = 15_000;
 export const ROLLING_WINDOW_MS = 5 * 60 * 1000;
 export const MAX_CLASSIC_LEVEL = 100;
 
-/** Classic MapleStory NPC shop buy prices for common Use consumables (mesos/unit). */
-export const CONSUMABLE_SHOP_PRICES: Readonly<Record<number, number>> = Object.freeze({
-  2000000: 50,    // Red Potion
-  2000001: 160,   // Orange Potion
-  2000002: 320,   // White Potion
-  2000003: 200,   // Blue Potion
-  2000004: 2000,  // Elixir
-  2000005: 5000,  // Power Elixir
-  2000006: 620,   // Mana Elixir
-  2000007: 55,    // Red Pill
-  2000008: 170,   // Orange Pill
-  2000009: 340,   // White Pill
-  2000010: 220,   // Blue Pill
-  2000011: 650,   // Mana Elixir Pill
-  2001000: 1100,  // Watermelon
-  2001001: 2300,  // Ice Cream Pop
-  2001002: 1650,  // Pure Water
-  2002000: 500,   // Warrior Potion
-  2002001: 500,   // Sniper Potion
-  2002002: 500,   // Dexterity Potion
-  2002003: 500,   // Magic Potion
-  2002004: 400,   // Speed Potion
-  2002005: 550,   // Warrior Pill
-  2002006: 550,   // Sniper Pill
-  2002007: 550,   // Dexterity Pill
-  2002008: 550,   // Magic Pill
-  2002009: 450,   // Speed Pill
-  2010000: 30,    // Apple
-  2010001: 100,   // Meat
-  2010002: 50,    // Egg
-  2010003: 100,   // Orange
-  2010004: 310,   // Lemon
-  2010005: 310,   // Lemon / Honey
-  2020000: 150,   // Salad
-  2020001: 300,   // Fried Chicken
-  2020002: 400,   // Cake
-  2020003: 450,   // Pizza
-  2020004: 450,   // Hamburger
-  2020005: 500,   // Hotdog
-  2020006: 600,   // Hotdog Supreme
-  2020007: 1100,  // Unagi
-  2020008: 1650,  // Pure Water
-  2020012: 4500,  // Melting Cheese
-  2020013: 5600,  // Reindeer Milk
-  2020014: 5200,  // Sunrise Dew
-  2020015: 10200, // Sunset Dew
-  2022000: 1650,  // Spring Water
-  2022003: 1100,  // Unagi
-  2030000: 400,   // Return Scroll - Nearest Town
-  2030001: 500,   // Return Scroll - Lith Harbor
-  2030002: 500,   // Return Scroll - Ellinia
-  2030003: 500,   // Return Scroll - Perion
-  2030004: 500,   // Return Scroll - Henesys
-  2030005: 500,   // Return Scroll - Kerning City
-  2030006: 500,   // Return Scroll - Sleepywood
-  2120000: 30,    // Pet Food
-});
-
-/** Resolves effective unit cost for a consumable: user override -> Classic shop price -> 2x NPC sell fallback. */
+/**
+ * Resolves effective unit cost for a consumable with zero hardcoded shop tables:
+ * 1. User custom override (localStorage)
+ * 2. Live external Market API price (when enabled & present)
+ * 3. 0 (unpriced — prompts user to set price inline)
+ */
 export function resolveConsumableUnitCost(
   itemId: number,
   customCosts: Readonly<Record<number, number>>,
-  catalogItems: Readonly<Record<number, { price: number | null }>>
+  marketPrices: Readonly<Record<number, { usual: number }>> = {}
 ): number {
   const custom = customCosts[itemId];
   if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) return Math.round(custom);
-  const shop = CONSUMABLE_SHOP_PRICES[itemId];
-  if (typeof shop === "number") return shop;
-  const sell = catalogItems[itemId]?.price;
-  if (typeof sell === "number" && sell > 0) return Math.round(sell * 2);
+  const market = marketPrices[itemId]?.usual;
+  if (typeof market === "number" && Number.isFinite(market) && market > 0) return Math.round(market);
   return 0;
 }
 

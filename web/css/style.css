@@ -645,3 +645,23 @@ input::placeholder { color: #7c7491; }
   image-rendering: pixelated;
   flex-shrink: 0;
 }
+.site-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0 2px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.site-footer a {
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(161, 152, 184, 0.4);
+}
+.site-footer a:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.site-footer .sep { opacity: 0.45; }

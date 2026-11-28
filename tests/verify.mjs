@@ -9,6 +9,7 @@ import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibl
 import { compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { ICON_SOURCES, getIconSource, isIconSourceId } from "../web/js/icon-source.js";
+import { COZY_ATTRIBUTION, MARKET_SOURCES, getMarketSource, isMarketSourceId, normalizeCozyUsualPrices } from "../web/js/market-source.js";
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { SessionModel } from "../web/js/session-model.js";
 import {
@@ -808,66 +809,68 @@ test("CodecLoader & isCodecModule validate dynamic codec boundary safely", async
   assert.equal(res.statusLabel, "Standby");
 });
 
-test("Phase 1.2 (R11): Consumables Spend, Net Balance, custom unit costs, persistence, and Map Log Net Profit", () => {
+test("Phase 1.2 (R11): Consumables Spend uses API or custom prices only (zero hardcoded shop table), Net Balance, persistence, and Map Log Net Profit", () => {
   const storage = createMemoryStorage();
   const model = new SessionModel({ storage });
   const catalog = {
     maps: { 10003111: { name: "Swamp of the Silent Crocodile", street: "Swamp Region" } },
     mobs: {},
     items: {
-      2000002: { name: "White Potion", price: 160 }, // NPC sell 160, Classic shop buy 320
+      2000002: { name: "White Potion", price: 35 },
       2010005: { name: "Lemon", price: 15 },
-      2999999: { name: "Custom Elixir", price: 125 }, // Not in shop table -> 2x NPC sell = 250
     },
   };
+  const marketPrices = {
+    2010005: { usual: 300 }, // From Cozy Markets API
+  };
 
-  // Unit cost resolution priority: custom > shop table > 2x NPC sell
-  assert.equal(resolveConsumableUnitCost(2000002, {}, catalog.items), 320);
-  assert.equal(resolveConsumableUnitCost(2999999, {}, catalog.items), 250);
-  assert.equal(resolveConsumableUnitCost(2000002, { 2000002: 400 }, catalog.items), 400);
+  // Zero hardcoded shop table: unpriced NPC items default to 0, market API provides FM items, custom always wins
+  assert.equal(resolveConsumableUnitCost(2000002, {}, marketPrices), 0);
+  assert.equal(resolveConsumableUnitCost(2010005, {}, marketPrices), 300);
+  assert.equal(resolveConsumableUnitCost(2010005, { 2010005: 250 }, marketPrices), 250);
   assert.equal(formatCompact(-12_400), "-12.4k");
 
-  // Map enter + gross income (500 mesos) + 3 White Potions (-960 mesos) -> Net -460
-  model.applyEvent({ type: "map_change", map_id: 10003111, channel: 24, ts: 10_000 }, catalog);
-  model.applyEvent({ type: "meso_loot", amount: 500, ts: 11_000 }, catalog);
-  const usedRes = model.applyEvent({ type: "item_used", item_id: 2000002, qty: 3, ts: 12_000 }, catalog);
+  // Map enter + gross income (500 mesos) + 3 Lemons @ 300 API price (-900 mesos) -> Net -400
+  model.applyEvent({ type: "map_change", map_id: 10003111, channel: 24, ts: 10_000 }, catalog, marketPrices);
+  model.applyEvent({ type: "meso_loot", amount: 500, ts: 11_000 }, catalog, marketPrices);
+  const usedRes = model.applyEvent({ type: "item_used", item_id: 2010005, qty: 3, ts: 12_000 }, catalog, marketPrices);
   assert.equal(model.state.consumablesUsed, 3);
-  assert.equal(model.state.consumedByItem[2000002], 3);
-  assert.equal(model.getSupplyCost(catalog.items), 960);
-  assert.equal(model.getNetProfit(catalog.items), -460);
-  assert.equal(model.state.currentSplit?.supply_cost, 960);
+  assert.equal(model.state.consumedByItem[2010005], 3);
+  assert.equal(model.getSupplyCost(marketPrices), 900);
+  assert.equal(model.getNetProfit(marketPrices), -400);
+  assert.equal(model.state.currentSplit?.supply_cost, 900);
   assert.equal(usedRes.feed[0].category, "mesos");
-  assert.match(usedRes.feed[0].text, /White Potion ×3/);
+  assert.match(usedRes.feed[0].text, /Lemon ×3/);
 
-  // Override unit cost of White Potion to 100 -> supply cost recalculates live to 300, net becomes +200
-  model.setCustomItemCost(2000002, 100, catalog.items);
-  assert.equal(model.getSupplyCost(catalog.items), 300);
-  assert.equal(model.getNetProfit(catalog.items), 200);
+  // Override unit cost of Lemon to 100 -> supply cost recalculates live to 300, net becomes +200
+  model.setCustomItemCost(2010005, 100, marketPrices);
+  assert.equal(model.getSupplyCost(marketPrices), 300);
+  assert.equal(model.getNetProfit(marketPrices), 200);
   assert.equal(model.state.currentSplit?.supply_cost, 300);
 
   // Reload restores consumables AND custom unit costs
   const reloaded = new SessionModel({ storage });
   assert.equal(reloaded.state.consumablesUsed, 3);
-  assert.equal(reloaded.state.consumedByItem[2000002], 3);
-  assert.equal(reloaded.state.customItemCosts[2000002], 100);
-  assert.equal(reloaded.getNetProfit(catalog.items), 200);
+  assert.equal(reloaded.state.consumedByItem[2010005], 3);
+  assert.equal(reloaded.state.customItemCosts[2010005], 100);
+  assert.equal(reloaded.getNetProfit(marketPrices), 200);
 
   // Soft reset clears consumablesUsed but preserves custom unit costs
   reloaded.softReset(20_000);
   assert.equal(reloaded.state.consumablesUsed, 0);
   assert.deepEqual(reloaded.state.consumedByItem, {});
-  assert.equal(reloaded.state.customItemCosts[2000002], 100);
+  assert.equal(reloaded.state.customItemCosts[2010005], 100);
 
   // Map Log renders Net Mesos + supply spend note and sorts by Net Profit
   const splitsHtml = renderSplitsHtml(
     [
-      { map_id: 10003111, channel: 24, started_ts: 10_000, active_ms: 60_000, exp_gained: 1000, kills: 10, mesos_gained: 500, supply_cost: 960, drops: 1 },
+      { map_id: 10003111, channel: 24, started_ts: 10_000, active_ms: 60_000, exp_gained: 1000, kills: 10, mesos_gained: 500, supply_cost: 900, drops: 1 },
     ],
     catalog.maps,
     { sortBy: "mesos" }
   );
-  assert.match(splitsHtml, /-460/);
-  assert.match(splitsHtml, /-960 pots/);
+  assert.match(splitsHtml, /-400/);
+  assert.match(splitsHtml, /-900 pots/);
   assert.match(html, /id="suppliesUsed"/);
   assert.match(html, /id="supplyCostEditor"/);
 });
@@ -900,4 +903,29 @@ test("Encapsulated icon-source provider: defaults to none, resolves Henesys 8-di
   assert.match(henesys.disclaimer, /may break/i);
   assert.match(html, /id="iconSource"/);
   assert.match(html, /<option value="none" selected>/);
+});
+
+test("Encapsulated market-source provider: normalizes Cozy Markets payload by game_id & cozyItemId and renders attribution link", () => {
+  assert.equal(MARKET_SOURCES.length, 3);
+  assert.equal(isMarketSourceId("cozy_windia"), true);
+  assert.equal(isMarketSourceId("cozy_zenith"), true);
+  assert.equal(getMarketSource("bad").id, "none");
+
+  const norm = normalizeCozyUsualPrices(
+    {
+      updated_at: "2026-11-28T12:00:00Z",
+      items: [
+        { item_id: 397, game_id: 1002071, name: "Brown Loosecap", usual: 45_000, basis: "sold", window: "week", listings: 12, sales: 8, url: "https://cozy.markets/items/397" },
+        { item_id: 999, game_id: null, name: "Mystery Scroll", usual: 200_000, basis: "listed", window: "3d", listings: 3, sales: 0 },
+      ],
+    },
+    "cozy_windia"
+  );
+  assert.equal(norm.loaded, true);
+  assert.equal(norm.world, "windia");
+  assert.equal(norm.byGameId[1002071]?.usual, 45_000);
+  assert.equal(norm.byCozyId[999]?.url, "https://cozy.markets/items/999");
+  assert.equal(COZY_ATTRIBUTION.url, "https://cozy.markets");
+  assert.match(html, /href="https:\/\/cozy\.markets"[^>]*>Prices from Cozy Markets<\/a>/);
+  assert.ok(!readFileSync(path.join(srcDir, "constants.ts"), "utf8").includes("CONSUMABLE_SHOP_PRICES"), "constants.ts must not contain hardcoded shop prices");
 });

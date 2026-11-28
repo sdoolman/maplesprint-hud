@@ -10,6 +10,9 @@ export interface HudElementMap {
   dbStatus: HTMLElement;
   iconSource: HTMLSelectElement;
   iconSourceNote: HTMLElement;
+  marketSource: HTMLSelectElement;
+  marketSourceStatus: HTMLElement;
+  marketSourceNote: HTMLElement;
   downloadWgConfBtn: HTMLButtonElement;
   wgTunnelStatus: HTMLElement;
   wgTunnelSub: HTMLElement;

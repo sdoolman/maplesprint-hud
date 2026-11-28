@@ -274,24 +274,24 @@ export class SessionModel {
     }
   }
 
-  public getSupplyCost(catalogItems: Readonly<Record<number, { price: number | null }>>): number {
+  public getSupplyCost(marketPrices: Readonly<Record<number, { usual: number }>> = {}): number {
     let total = 0;
     for (const [idStr, qty] of Object.entries(this.state.consumedByItem)) {
       const q = Number(qty) || 0;
       if (q <= 0) continue;
-      total += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, catalogItems) * q;
+      total += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, marketPrices) * q;
     }
     return total;
   }
 
-  public getNetProfit(catalogItems: Readonly<Record<number, { price: number | null }>>): number {
-    return this.state.mesos + this.state.npcLootValue - this.getSupplyCost(catalogItems);
+  public getNetProfit(marketPrices: Readonly<Record<number, { usual: number }>> = {}): number {
+    return this.state.mesos + this.state.npcLootValue - this.getSupplyCost(marketPrices);
   }
 
   public setCustomItemCost(
     itemId: number,
     unitCost: number | null,
-    catalogItems?: Readonly<Record<number, { price: number | null }>>
+    marketPrices: Readonly<Record<number, { usual: number }>> = {}
   ): void {
     if (unitCost === null || !Number.isFinite(unitCost) || unitCost < 0) {
       delete this.state.customItemCosts[itemId];
@@ -299,10 +299,10 @@ export class SessionModel {
       this.state.customItemCosts[itemId] = Math.round(unitCost);
     }
     saveJson(this.storage, this.keys.itemCosts, this.state.customItemCosts);
-    if (catalogItems && this.state.currentSplit?.consumedByItem) {
+    if (this.state.currentSplit?.consumedByItem) {
       let splitCost = 0;
       for (const [idStr, qty] of Object.entries(this.state.currentSplit.consumedByItem)) {
-        splitCost += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, catalogItems) * (Number(qty) || 0);
+        splitCost += resolveConsumableUnitCost(Number(idStr), this.state.customItemCosts, marketPrices) * (Number(qty) || 0);
       }
       this.state.currentSplit.supply_cost = splitCost;
       this.saveSplits();
@@ -548,7 +548,8 @@ export class SessionModel {
 
   public applyEvent(
     ev: TelemetryEvent,
-    catalog: Pick<CatalogData, "maps" | "mobs" | "items">
+    catalog: Pick<CatalogData, "maps" | "mobs" | "items">,
+    marketPrices: Readonly<Record<number, { usual: number }>> = {}
   ): ApplyEventResult {
     const feed: FeedItemDescriptor[] = [];
     let mpDeltaText: string | null = null;
@@ -723,7 +724,7 @@ export class SessionModel {
         this.state.consumablesUsed += qty;
         this.state.consumedByItem[itemId] = (this.state.consumedByItem[itemId] || 0) + qty;
         this.state.lastUsedItemId = itemId;
-        const unitCost = resolveConsumableUnitCost(itemId, this.state.customItemCosts, catalog.items);
+        const unitCost = resolveConsumableUnitCost(itemId, this.state.customItemCosts, marketPrices);
         const totalCost = unitCost * qty;
         const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
         if (split) {

@@ -24,6 +24,13 @@ import {
 import { FeedView, ToastView } from "./feed-view.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.js";
 import { createItemIconImg, getIconSource, type IconSourceId } from "./icon-source.js";
+import {
+  createEmptyMarketCatalog,
+  fetchMarketPrices,
+  getMarketSource,
+  type MarketCatalog,
+  type MarketSourceId,
+} from "./market-source.js";
 import { PipOverlay } from "./pip.js";
 import { SessionModel } from "./session-model.js";
 import {
@@ -61,6 +68,7 @@ const STORAGE_KEYS = Object.freeze({
   legacyWorker: "ms_worker",
   db: "ms_db",
   iconSource: "ms_icon_source",
+  marketSource: "ms_market_source",
   splits: "ms_map_splits",
   level: "ms_char_level",
   job: "ms_char_job",
@@ -86,6 +94,9 @@ const connectBtn = getEl("connectBtn");
 const dbSourceSelect = getEl("dbSource");
 const iconSourceSelect = getEl("iconSource");
 const iconSourceNote = getEl("iconSourceNote");
+const marketSourceSelect = getEl("marketSource");
+const marketSourceStatus = getEl("marketSourceStatus");
+const marketSourceNote = getEl("marketSourceNote");
 const downloadWgConfBtn = getEl("downloadWgConfBtn");
 const wgTunnelStatus = getEl("wgTunnelStatus");
 const wgTunnelSub = getEl("wgTunnelSub");
@@ -524,12 +535,39 @@ function renderCombatAndVitals(activeSec: number): void {
     state.mp !== null ? (state.maxMp ? `${state.mp.toLocaleString()}/${state.maxMp.toLocaleString()}` : String(state.mp)) : "--";
 }
 
+let marketCatalog: MarketCatalog = createEmptyMarketCatalog("none");
+const marketProxyBase = params.get("marketProxy") || "https://maplesprint-hub.sdoolman.workers.dev";
+
+async function loadMarketCatalog(sourceId: MarketSourceId): Promise<void> {
+  const desc = getMarketSource(sourceId);
+  marketSourceSelect.value = desc.id;
+  marketSourceNote.textContent = desc.note;
+  if (desc.id === "none") {
+    marketCatalog = createEmptyMarketCatalog("none", "Disabled");
+    marketSourceStatus.textContent = marketCatalog.statusText;
+    render();
+    return;
+  }
+  marketSourceStatus.textContent = "Loading…";
+  marketCatalog = await fetchMarketPrices(desc.id, marketProxyBase);
+  marketSourceStatus.textContent = marketCatalog.statusText;
+  render();
+}
+
+const initialMarketSource = getMarketSource(localStorage.getItem(STORAGE_KEYS.marketSource)).id;
+void loadMarketCatalog(initialMarketSource);
+marketSourceSelect.addEventListener("change", () => {
+  const src = getMarketSource(marketSourceSelect.value);
+  localStorage.setItem(STORAGE_KEYS.marketSource, src.id);
+  void loadMarketCatalog(src.id);
+});
+
 let editingSupplyItemId: number | null = null;
 
 function openSupplyCostEditor(itemId: number): void {
   editingSupplyItemId = itemId;
   const it = db.items[itemId];
-  const currentCost = resolveConsumableUnitCost(itemId, state.customItemCosts, db.items);
+  const currentCost = resolveConsumableUnitCost(itemId, state.customItemCosts, marketCatalog.byGameId);
   supplyCostLabelEl.textContent = `${it ? it.name : `Item #${itemId}`}:`;
   supplyCostInputEl.value = String(currentCost);
   supplyCostEditorEl.classList.remove("hidden");
@@ -545,14 +583,14 @@ function closeSupplyCostEditor(): void {
 supplyCostSaveBtn.addEventListener("click", () => {
   if (editingSupplyItemId === null) return;
   const val = Math.max(0, Math.round(Number(supplyCostInputEl.value) || 0));
-  sessionModel.setCustomItemCost(editingSupplyItemId, val, db.items);
+  sessionModel.setCustomItemCost(editingSupplyItemId, val, marketCatalog.byGameId);
   closeSupplyCostEditor();
   render();
 });
 
 supplyCostResetBtn.addEventListener("click", () => {
   if (editingSupplyItemId === null) return;
-  sessionModel.setCustomItemCost(editingSupplyItemId, null, db.items);
+  sessionModel.setCustomItemCost(editingSupplyItemId, null, marketCatalog.byGameId);
   closeSupplyCostEditor();
   render();
 });
@@ -575,7 +613,7 @@ iconSourceSelect.addEventListener("change", () => {
 
 function renderInventory(activeSec: number): void {
   const grossMesos = state.mesos + state.npcLootValue;
-  const supplyCost = sessionModel.getSupplyCost(db.items);
+  const supplyCost = sessionModel.getSupplyCost(marketCatalog.byGameId);
   const netMesos = grossMesos - supplyCost;
   const netPerHr = state.startTs ? Math.round((netMesos * 3600) / activeSec) : 0;
 
@@ -617,7 +655,7 @@ function renderInventory(activeSec: number): void {
     .map(([id, qty]) => {
       const numId = Number(id);
       const q = Number(qty) || 0;
-      const unitCost = resolveConsumableUnitCost(numId, state.customItemCosts, db.items);
+      const unitCost = resolveConsumableUnitCost(numId, state.customItemCosts, marketCatalog.byGameId);
       return { id: numId, qty: q, totalCost: unitCost * q };
     })
     .filter((e) => e.qty > 0)
@@ -634,10 +672,10 @@ function renderInventory(activeSec: number): void {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "breakdown-chip editable";
-    btn.title = "Click to override unit cost (mesos)";
+    btn.title = "Click to set custom unit cost (mesos)";
     const icon = createItemIconImg(entry.id, activeIconSource);
     if (icon) btn.append(icon);
-    const costLabel = entry.totalCost > 0 ? ` · ${formatCompact(entry.totalCost)}` : "";
+    const costLabel = entry.totalCost > 0 ? ` · ${formatCompact(entry.totalCost)}` : " · Set price";
     btn.append(document.createTextNode(`${it ? it.name : `Item #${entry.id}`} ×${entry.qty}${costLabel} ✎`));
     btn.addEventListener("click", () => openSupplyCostEditor(entry.id));
     suppliesBreakdownEl.append(btn);
@@ -800,7 +838,7 @@ function render(): void {
 
 // --- Event Ingestion ---
 function handleEvent(ev: TelemetryEvent): void {
-  const res = sessionModel.applyEvent(ev, db);
+  const res = sessionModel.applyEvent(ev, db, marketCatalog.byGameId);
   if (res.levelChanged || res.jobChanged) {
     syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
   }
