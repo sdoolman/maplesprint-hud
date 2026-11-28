@@ -31,17 +31,23 @@ export interface HudElementMap {
   mapLine: HTMLElement;
   toastContainer: HTMLElement;
   tabHud: HTMLButtonElement;
-  tabSessions: HTMLButtonElement;
   tabChallenges: HTMLButtonElement;
-  tabGuide: HTMLButtonElement;
   tabHistory: HTMLButtonElement;
+  tabPlanner: HTMLButtonElement;
   tabSetup: HTMLButtonElement;
   viewHud: HTMLElement;
-  viewSessions: HTMLElement;
   viewChallenges: HTMLElement;
-  viewGuide: HTMLElement;
   viewHistory: HTMLElement;
+  viewPlanner: HTMLElement;
   viewSetup: HTMLElement;
+  subTabSessions: HTMLButtonElement;
+  subTabGuide: HTMLButtonElement;
+  subTabBuild: HTMLButtonElement;
+  subTabPortfolio: HTMLButtonElement;
+  viewSessions: HTMLElement;
+  viewGuide: HTMLElement;
+  viewBuild: HTMLElement;
+  viewPortfolio: HTMLElement;
 
   // Live HUD
   charLevelBadge: HTMLElement;
@@ -134,6 +140,56 @@ export interface HudElementMap {
   splitsTableBody: HTMLElement;
   exportSplitsBtn: HTMLButtonElement;
   clearSplitsBtn: HTMLButtonElement;
+
+  // Build & Combat Simulator (R9)
+  buildSyncBadge: HTMLElement;
+  buildIdentityText: HTMLElement;
+  buildSyncHint: HTMLElement;
+  buildResetSyncBtn: HTMLButtonElement;
+  buildGearDrawerBtn: HTMLButtonElement;
+  buildGearDrawer: HTMLElement;
+  buildLevelInput: HTMLInputElement;
+  buildStrInput: HTMLInputElement;
+  buildDexInput: HTMLInputElement;
+  buildIntInput: HTMLInputElement;
+  buildLukInput: HTMLInputElement;
+  buildWaInput: HTMLInputElement;
+  buildMaInput: HTMLInputElement;
+  buildAccInput: HTMLInputElement;
+  buildCritInput: HTMLInputElement;
+  buildSkillSelect: HTMLSelectElement;
+  buildSkillLvInput: HTMLInputElement;
+  buildBuffsRow: HTMLElement;
+  buildRangeVal: HTMLElement;
+  buildAccVal: HTMLElement;
+  buildSpeedVal: HTMLElement;
+  buildHpVal: HTMLElement;
+  buildMobSearchInput: HTMLInputElement;
+  buildMobDatalist: HTMLDataListElement;
+  buildAddMobBtn: HTMLButtonElement;
+  buildMobSortSelect: HTMLSelectElement;
+  buildResetMobsBtn: HTMLButtonElement;
+  buildMobsTableBody: HTMLElement;
+
+  // Investment Portfolio (R12)
+  pfArmBtn: HTMLButtonElement;
+  pfArmStatusTitle: HTMLElement;
+  pfArmStatusSub: HTMLElement;
+  pfToggleAddBtn: HTMLButtonElement;
+  pfAddDrawer: HTMLElement;
+  pfAddItemInput: HTMLInputElement;
+  pfItemDatalist: HTMLDataListElement;
+  pfAddQtyInput: HTMLInputElement;
+  pfAddCostInput: HTMLInputElement;
+  pfAddMarketInput: HTMLInputElement;
+  pfAddSubmitBtn: HTMLButtonElement;
+  pfTotalValue: HTMLElement;
+  pfTotalCost: HTMLElement;
+  pfUnrealizedPl: HTMLElement;
+  pfTrendChartWrap: HTMLElement;
+  pfPriceSourceTag: HTMLElement;
+  pfAllocationWrap: HTMLElement;
+  pfTableBody: HTMLElement;
 }
 
 /**

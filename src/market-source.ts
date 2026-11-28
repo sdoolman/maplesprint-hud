@@ -145,6 +145,69 @@ export function normalizeCozyUsualPrices(
   };
 }
 
+export interface MarketItemHistoryPoint {
+  day: string;
+  usual: number | null;
+}
+
+export interface MarketItemDetail {
+  cozyItemId: number;
+  name: string;
+  usual: number | null;
+  change7d: number | null;
+  low7d: number | null;
+  high7d: number | null;
+  url: string;
+  history: MarketItemHistoryPoint[];
+}
+
+export async function fetchMarketItemHistory(
+  cozyItemId: number,
+  world: "windia" | "zenith" | null,
+  proxyBaseUrl: string
+): Promise<MarketItemDetail | null> {
+  if (!world || !Number.isFinite(cozyItemId) || cozyItemId <= 0) return null;
+  const cleanBase = String(proxyBaseUrl || "").replace(/\/+$/, "");
+  if (!cleanBase) return null;
+  try {
+    const res = await fetch(`${cleanBase}/market/items/${Math.floor(cozyItemId)}?world=${world}`, { cache: "default" });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      item?: {
+        item_id?: number;
+        name?: string;
+        usual?: number | null;
+        change_7d?: number | null;
+        low_7d?: number | null;
+        high_7d?: number | null;
+        url?: string;
+      };
+      history?: Array<{ day?: string; usual?: number | null }>;
+    };
+    const item = raw?.item;
+    const history = Array.isArray(raw?.history)
+      ? raw.history
+          .filter((h) => typeof h?.day === "string")
+          .map((h) => ({ day: String(h.day), usual: typeof h.usual === "number" ? Math.round(h.usual) : null }))
+      : [];
+    return {
+      cozyItemId: Math.floor(cozyItemId),
+      name: String(item?.name || `Item #${cozyItemId}`),
+      usual: typeof item?.usual === "number" ? Math.round(item.usual) : null,
+      change7d: typeof item?.change_7d === "number" ? item.change_7d : null,
+      low7d: typeof item?.low_7d === "number" ? Math.round(item.low_7d) : null,
+      high7d: typeof item?.high_7d === "number" ? Math.round(item.high_7d) : null,
+      url:
+        typeof item?.url === "string" && item.url.startsWith("https://cozy.markets/")
+          ? item.url
+          : `${COZY_ATTRIBUTION.url}/items/${Math.floor(cozyItemId)}`,
+      history,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMarketPrices(
   source: MarketSourceId,
   proxyBaseUrl: string

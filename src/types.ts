@@ -13,7 +13,9 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
-export type TabRoute = "hud" | "sessions" | "challenges" | "guide" | "history" | "setup";
+export type TabRoute = "hud" | "challenges" | "history" | "planner" | "setup";
+
+export type PlannerSubTab = "sessions" | "guide" | "build" | "portfolio";
 
 export type FeedCategory = "all" | "general" | "exp" | "kills" | "drops" | "mesos" | "challenges";
 
@@ -49,15 +51,52 @@ export interface MobRecord {
   level?: number;
   exp?: number;
   hp?: number;
+  pad?: number;
+  pdd?: number;
+  mdd?: number;
+  acc?: number;
+  eva?: number;
   undead: boolean;
   elements?: Record<string, string>;
   boss?: boolean;
+}
+
+export interface ItemStatsRecord {
+  reqLevel?: number;
+  reqJob?: number;
+  incSTR?: number;
+  incDEX?: number;
+  incINT?: number;
+  incLUK?: number;
+  incWAT?: number;
+  incMAT?: number;
+  incPDD?: number;
+  incMDD?: number;
+  incACC?: number;
+  incEVA?: number;
+  incMHP?: number;
+  incMMP?: number;
+  attackSpeed?: number;
+  tuc?: number;
 }
 
 export interface ItemRecord {
   name: string;
   cat?: string;
   price: number | null;
+  stats?: ItemStatsRecord;
+}
+
+export interface SkillRecord {
+  id: number;
+  name: string;
+  className: string;
+  job: string;
+  kind: string;
+  maxLevel: number;
+  attackCount: number | number[];
+  mobCount: number | number[];
+  allLevelStats: string[];
 }
 
 export interface GuideMapMob {
@@ -110,8 +149,42 @@ export interface CatalogData {
   maps: Record<number, MapRecord>;
   mobs: Record<number, MobRecord>;
   items: Record<number, ItemRecord>;
+  skills: Record<number, SkillRecord>;
   guideMaps: GuideMapEntry[];
   loaded: boolean;
+}
+
+export interface EquippedGearStat {
+  slot: number;
+  item_id: number;
+  str: number;
+  dex: number;
+  int: number;
+  luk: number;
+  max_hp: number;
+  max_mp: number;
+  wa: number;
+  ma: number;
+  wdef: number;
+  mdef: number;
+  acc: number;
+  eva: number;
+  crt: number;
+  crd: number;
+}
+
+export interface CharBuildSnapshot {
+  syncedAt: number;
+  level: number | null;
+  job: number | null;
+  str: number;
+  dex: number;
+  int: number;
+  luk: number;
+  ap: number;
+  sp: number;
+  equips: EquippedGearStat[];
+  skills: Record<number, number>;
 }
 
 export interface MobKillTally {
@@ -168,6 +241,7 @@ export interface SessionState {
   expWindow: Array<{ ts: number; gain: number }>;
   mapSplits: MapSplit[];
   currentSplit: MapSplit | null;
+  charBuild: CharBuildSnapshot | null;
 }
 
 export interface MeasuredRates {
@@ -242,6 +316,27 @@ export type TelemetryEvent =
       ts?: number;
       item_id: number;
       qty?: number;
+    }
+  | {
+      type: "char_build";
+      ts?: number;
+      level?: number | null;
+      job?: number | null;
+      str: number;
+      dex: number;
+      int: number;
+      luk: number;
+      ap?: number;
+      sp?: number;
+      equips?: EquippedGearStat[];
+      skills?: Record<number, number>;
+    }
+  | {
+      type: "storage_transfer";
+      ts?: number;
+      action: "deposit" | "withdraw";
+      item_id: number;
+      qty: number;
     };
 
 export interface InitPayload {

@@ -1,4 +1,4 @@
-import type { GuideMapEntry, GuideMapMob, ItemRecord, MapRecord, MobPosition, MobRecord } from "./types.js";
+import type { GuideMapEntry, GuideMapMob, ItemRecord, ItemStatsRecord, MapRecord, MobPosition, MobRecord, SkillRecord } from "./types.js";
 
 const SPATIAL_PAD_X = 200;
 const SPATIAL_PAD_Y = 150;
@@ -12,6 +12,11 @@ interface RawMobLike {
   exp?: number;
   hp?: number;
   max_hp?: number;
+  PADamage?: number;
+  PDDamage?: number;
+  MDDamage?: number;
+  acc?: number;
+  eva?: number;
   undead?: unknown;
   boss?: unknown;
   elements?: Record<string, unknown>;
@@ -39,7 +44,19 @@ interface RawItemLike {
   name?: string;
   category?: string;
   price?: number | null;
-  stats?: { price?: number | null };
+  stats?: { price?: number | null } & ItemStatsRecord;
+}
+
+interface RawSkillLike {
+  id?: string | number;
+  name?: string;
+  class_name?: string;
+  job?: string;
+  max_level?: number;
+  attack_count?: number | number[];
+  mob_count?: number | number[];
+  mechanics?: { kind?: string };
+  all_level_stats?: string[];
 }
 
 function extractElements(mob: RawMobLike | null | undefined): Record<string, string> {
@@ -116,6 +133,11 @@ export function normalizeMonsters(mobsData: unknown, maps: Record<number, MapRec
         level: m.level,
         exp: m.exp,
         hp: m.hp ?? m.max_hp,
+        pad: typeof m.PADamage === "number" ? m.PADamage : undefined,
+        pdd: typeof m.PDDamage === "number" ? m.PDDamage : undefined,
+        mdd: typeof m.MDDamage === "number" ? m.MDDamage : undefined,
+        acc: typeof m.acc === "number" ? m.acc : undefined,
+        eva: typeof m.eva === "number" ? m.eva : undefined,
         undead: Boolean(m.undead),
         elements,
         boss: Boolean(m.boss),
@@ -153,17 +175,63 @@ export function normalizeItems(itemsData: unknown): Record<number, ItemRecord> {
   if (data && "items" in data && Array.isArray(data.items)) {
     for (const it of data.items) {
       if (it.id == null) continue;
-      items[it.id] = { name: it.name || `Item #${it.id}`, cat: it.category || "", price: it.stats?.price ?? null };
+      items[it.id] = {
+        name: it.name || `Item #${it.id}`,
+        cat: it.category || "",
+        price: it.stats?.price ?? null,
+        ...(it.stats ? { stats: it.stats } : {}),
+      };
     }
     return items;
   }
 
   for (const [id, it] of Object.entries((data as Record<string, RawItemLike>) || {})) {
     if (it && typeof it === "object") {
-      items[Number(id)] = { name: it.name || `Item #${id}`, cat: it.category || "", price: it.price ?? null };
+      items[Number(id)] = {
+        name: it.name || `Item #${id}`,
+        cat: it.category || "",
+        price: it.price ?? it.stats?.price ?? null,
+        ...(it.stats ? { stats: it.stats } : {}),
+      };
     }
   }
   return items;
+}
+
+export function normalizeSkills(skillsData: unknown): Record<number, SkillRecord> {
+  const skills: Record<number, SkillRecord> = {};
+  if (!skillsData || typeof skillsData !== "object") return skills;
+  const ingest = (raw: RawSkillLike | null | undefined): void => {
+    if (!raw || raw.id == null) return;
+    const numId = Number(String(raw.id).replace(/^0+/, "") || "0");
+    if (!Number.isFinite(numId) || numId <= 0) return;
+    skills[numId] = {
+      id: numId,
+      name: String(raw.name || `Skill #${numId}`),
+      className: String(raw.class_name || ""),
+      job: String(raw.job || ""),
+      kind: String(raw.mechanics?.kind || ""),
+      maxLevel: Math.max(1, Number(raw.max_level) || (Array.isArray(raw.all_level_stats) ? raw.all_level_stats.length : 1)),
+      attackCount: Array.isArray(raw.attack_count)
+        ? raw.attack_count.map((n) => Number(n) || 1)
+        : Math.max(1, Number(raw.attack_count) || 1),
+      mobCount: Array.isArray(raw.mob_count)
+        ? raw.mob_count.map((n) => Number(n) || 1)
+        : Math.max(1, Number(raw.mob_count) || 1),
+      allLevelStats: Array.isArray(raw.all_level_stats) ? raw.all_level_stats.map(String) : [],
+    };
+  };
+  for (const val of Object.values(skillsData as Record<string, unknown>)) {
+    if (!Array.isArray(val)) continue;
+    for (const grp of val) {
+      if (grp && typeof grp === "object" && "skills" in grp && Array.isArray((grp as { skills?: unknown[] }).skills)) {
+        for (const s of (grp as { skills: RawSkillLike[] }).skills) ingest(s);
+      } else {
+        ingest(grp as RawSkillLike);
+      }
+    }
+  }
+  return skills;
 }
 
 function isResist(val: unknown): boolean {
@@ -351,6 +419,7 @@ export async function fetchCatalog(baseUrl: string): Promise<{
   maps: Record<number, MapRecord>;
   mobs: Record<number, MobRecord>;
   items: Record<number, ItemRecord>;
+  skills: Record<number, SkillRecord>;
   guideMaps: GuideMapEntry[];
 }> {
   const base = baseUrl.replace(/\/+$/, "") + "/";
@@ -358,19 +427,22 @@ export async function fetchCatalog(baseUrl: string): Promise<{
     const r = await fetch(base + "monsters.json");
     return r.ok ? r : fetch(base + "mobs.json");
   };
-  const [mapsRes, mobsRes, itemsRes] = await Promise.all([
+  const [mapsRes, mobsRes, itemsRes, skillsRes] = await Promise.all([
     fetch(base + "maps.json"),
     fetchMobResponse(),
     fetch(base + "items.json"),
+    fetch(base + "skills.json").catch(() => new Response("{}", { status: 404 })),
   ]);
-  const [mapsData, mobsData, itemsData] = await Promise.all([
+  const [mapsData, mobsData, itemsData, skillsData] = await Promise.all([
     mapsRes.ok ? mapsRes.json() : {},
     mobsRes.ok ? mobsRes.json() : {},
     itemsRes.ok ? itemsRes.json() : {},
+    skillsRes.ok ? skillsRes.json() : {},
   ]);
   const maps = normalizeMaps(mapsData);
   const mobs = normalizeMonsters(mobsData, maps);
   const items = normalizeItems(itemsData);
+  const skills = normalizeSkills(skillsData);
   const guideMaps = buildGuideIndex(maps, mobs);
-  return { maps, mobs, items, guideMaps };
+  return { maps, mobs, items, skills, guideMaps };
 }

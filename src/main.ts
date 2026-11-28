@@ -1,3 +1,4 @@
+import { BuildViewController } from "./build-view.js";
 import { fetchCatalog } from "./catalog.js";
 import { CodecLoader } from "./codec-loader.js";
 import {
@@ -32,6 +33,8 @@ import {
   type MarketSourceId,
 } from "./market-source.js";
 import { PipOverlay } from "./pip.js";
+import { PortfolioStore } from "./portfolio-store.js";
+import { PortfolioViewController } from "./portfolio-view.js";
 import { SessionModel } from "./session-model.js";
 import {
   SPRINT_CONFIG,
@@ -47,6 +50,7 @@ import type {
   CatalogData,
   ChallengeMobContext,
   MeasuredRates,
+  PlannerSubTab,
   SecondaryGoalType,
   ServerMessage,
   SprintCompoundRule,
@@ -77,6 +81,7 @@ const STORAGE_KEYS = Object.freeze({
   activeSprint: "ms_active_sprint_v1",
   challenges: "ms_challenges_v1",
   sprintHistory: "ms_sprint_history_v1",
+  portfolio: "ms_portfolio_v1",
 });
 
 const SPRINT_TYPE_LABELS: Record<SprintGoalType, string> = {
@@ -114,17 +119,23 @@ const feedEl = getEl("feed");
 const eventCountEl = getEl("eventCount");
 
 const tabHud = getEl("tabHud");
-const tabSessions = getEl("tabSessions");
 const tabChallenges = getEl("tabChallenges");
-const tabGuide = getEl("tabGuide");
 const tabHistory = getEl("tabHistory");
+const tabPlanner = getEl("tabPlanner");
 const tabSetup = getEl("tabSetup");
 const viewHud = getEl("viewHud");
-const viewSessions = getEl("viewSessions");
 const viewChallenges = getEl("viewChallenges");
-const viewGuide = getEl("viewGuide");
 const viewHistory = getEl("viewHistory");
+const viewPlanner = getEl("viewPlanner");
 const viewSetup = getEl("viewSetup");
+const subTabSessions = getEl("subTabSessions");
+const subTabGuide = getEl("subTabGuide");
+const subTabBuild = getEl("subTabBuild");
+const subTabPortfolio = getEl("subTabPortfolio");
+const viewSessions = getEl("viewSessions");
+const viewGuide = getEl("viewGuide");
+const viewBuild = getEl("viewBuild");
+const viewPortfolio = getEl("viewPortfolio");
 const toastContainer = getEl("toastContainer");
 
 const hudSprintTitle = getEl("hudSprintTitle");
@@ -249,9 +260,15 @@ const db: CatalogData = {
   maps: {},
   mobs: {},
   items: {},
+  skills: {},
   loaded: false,
   guideMaps: [],
 };
+
+const portfolioStore = new PortfolioStore({
+  storage: localStorage,
+  key: STORAGE_KEYS.portfolio,
+});
 
 // --- Character Level & Job Read-Only Badges ---
 function guideFilterForJob(jobId: number | null): string {
@@ -474,14 +491,18 @@ async function loadCatalog(): Promise<void> {
     db.maps = loaded.maps;
     db.mobs = loaded.mobs;
     db.items = loaded.items;
+    db.skills = loaded.skills;
     db.guideMaps = loaded.guideMaps;
     db.loaded = true;
-    dbStatus.textContent = `${Object.keys(db.maps).length} maps · ${Object.keys(db.mobs).length} mobs · ${Object.keys(db.items).length} items`;
+    dbStatus.textContent = `${Object.keys(db.maps).length} maps · ${Object.keys(db.mobs).length} mobs · ${Object.keys(db.items).length} items · ${Object.keys(db.skills).length} skills`;
     render();
     renderGuide();
     renderSplitsTable();
     renderSessionsPlanner();
     renderChallenges();
+    buildView.syncFromSnapshot();
+    buildView.render();
+    portfolioView.render();
   } catch {
     dbStatus.textContent = "DB error";
   }
@@ -546,16 +567,17 @@ async function loadMarketCatalog(sourceId: MarketSourceId): Promise<void> {
     marketCatalog = createEmptyMarketCatalog("none", "Disabled");
     marketSourceStatus.textContent = marketCatalog.statusText;
     render();
+    portfolioView.render();
     return;
   }
   marketSourceStatus.textContent = "Loading…";
   marketCatalog = await fetchMarketPrices(desc.id, marketProxyBase);
   marketSourceStatus.textContent = marketCatalog.statusText;
   render();
+  portfolioView.render();
 }
 
 const initialMarketSource = getMarketSource(localStorage.getItem(STORAGE_KEYS.marketSource)).id;
-void loadMarketCatalog(initialMarketSource);
 marketSourceSelect.addEventListener("change", () => {
   const src = getMarketSource(marketSourceSelect.value);
   localStorage.setItem(STORAGE_KEYS.marketSource, src.id);
@@ -609,6 +631,24 @@ iconSourceSelect.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.iconSource, src.id);
   iconSourceNote.textContent = src.disclaimer;
   render();
+  portfolioView.render();
+});
+
+const buildView = new BuildViewController({
+  getCatalog: () => db,
+  getCharBuild: () => state.charBuild,
+  getFallbackLevel: () => state.level,
+  getFallbackJob: () => state.job,
+  getFallbackMaxHp: () => state.maxHp,
+});
+
+const portfolioView = new PortfolioViewController({
+  store: portfolioStore,
+  getCatalog: () => db,
+  getMarketCatalog: () => marketCatalog,
+  getMarketProxyBase: () => marketProxyBase,
+  getIconSource: () => activeIconSource,
+  onToast: (title, msg) => toastView.show(title, msg),
 });
 
 function renderInventory(activeSec: number): void {
@@ -841,6 +881,24 @@ function handleEvent(ev: TelemetryEvent): void {
   const res = sessionModel.applyEvent(ev, db, marketCatalog.byGameId);
   if (res.levelChanged || res.jobChanged) {
     syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
+    buildView.syncFromSnapshot();
+  }
+  if (res.buildUpdated) {
+    buildView.syncFromSnapshot();
+    if (!viewPlanner.classList.contains("hidden") && !viewBuild.classList.contains("hidden")) {
+      buildView.render();
+    }
+  }
+  if (res.storageTransfer) {
+    const applied = portfolioStore.applyStorageTransfer(res.storageTransfer, db.items, marketCatalog.byGameId);
+    if (applied) {
+      const itName = db.items[res.storageTransfer.itemId]?.name || `Item #${res.storageTransfer.itemId}`;
+      const verb = res.storageTransfer.action === "deposit" ? "Deposited" : "Withdrew";
+      feedView.add(`Vault: ${verb} ${itName} ×${res.storageTransfer.qty}`, "drops");
+      if (!viewPlanner.classList.contains("hidden") && !viewPortfolio.classList.contains("hidden")) {
+        portfolioView.render();
+      }
+    }
   }
   if (res.mpDeltaText) mpSubEl.textContent = res.mpDeltaText;
   for (const item of res.feed) feedView.add(item.text, item.category, Boolean(item.major));
@@ -1064,37 +1122,71 @@ function launchTargetSprint(sprint: TargetSprint): void {
   switchTab("hud");
 }
 
-// --- Navigation & UI Event Wiring ---
+// --- Navigation & UI Event Wiring (Option B: 4 Top Tabs + Planner & Vault Sub-Switch) ---
 const TAB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, TabRoute]> = [
   [tabHud, viewHud, "hud"],
-  [tabSessions, viewSessions, "sessions"],
   [tabChallenges, viewChallenges, "challenges"],
-  [tabGuide, viewGuide, "guide"],
   [tabHistory, viewHistory, "history"],
+  [tabPlanner, viewPlanner, "planner"],
   [tabSetup, viewSetup, "setup"],
 ];
 
-function switchTab(tabName: TabRoute): void {
+const PLANNER_SUB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, PlannerSubTab]> = [
+  [subTabSessions, viewSessions, "sessions"],
+  [subTabGuide, viewGuide, "guide"],
+  [subTabBuild, viewBuild, "build"],
+  [subTabPortfolio, viewPortfolio, "portfolio"],
+];
+
+let activePlannerSub: PlannerSubTab = "sessions";
+
+function renderActivePlannerSub(): void {
+  if (activePlannerSub === "sessions") renderSessionsPlanner();
+  if (activePlannerSub === "guide") renderGuide();
+  if (activePlannerSub === "build") {
+    buildView.syncFromSnapshot();
+    buildView.render();
+  }
+  if (activePlannerSub === "portfolio") portfolioView.render();
+}
+
+function switchPlannerSubTab(sub: PlannerSubTab): void {
+  activePlannerSub = sub;
+  for (const [btn, view, key] of PLANNER_SUB_ROUTES) {
+    const active = key === sub;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+    view.classList.toggle("hidden", !active);
+  }
+  renderActivePlannerSub();
+}
+
+function switchTab(tabName: TabRoute, plannerSub?: PlannerSubTab): void {
   for (const [btn, view, key] of TAB_ROUTES) {
     const active = key === tabName;
     btn.classList.toggle("active", active);
     view.classList.toggle("hidden", !active);
   }
-  if (tabName === "sessions") renderSessionsPlanner();
   if (tabName === "challenges") renderChallenges();
-  if (tabName === "guide") renderGuide();
   if (tabName === "history") renderSplitsTable();
+  if (tabName === "planner") {
+    if (plannerSub) switchPlannerSubTab(plannerSub);
+    else renderActivePlannerSub();
+  }
 }
 
 tabHud.addEventListener("click", () => switchTab("hud"));
-tabSessions.addEventListener("click", () => switchTab("sessions"));
 tabChallenges.addEventListener("click", () => switchTab("challenges"));
-tabGuide.addEventListener("click", () => switchTab("guide"));
 tabHistory.addEventListener("click", () => switchTab("history"));
+tabPlanner.addEventListener("click", () => switchTab("planner"));
 tabSetup.addEventListener("click", () => switchTab("setup"));
+subTabSessions.addEventListener("click", () => switchPlannerSubTab("sessions"));
+subTabGuide.addEventListener("click", () => switchPlannerSubTab("guide"));
+subTabBuild.addEventListener("click", () => switchPlannerSubTab("build"));
+subTabPortfolio.addEventListener("click", () => switchPlannerSubTab("portfolio"));
 pipBtn.addEventListener("click", () => void pipOverlay.toggle(render));
 
-hudPlanSprintBtn.addEventListener("click", () => switchTab("sessions"));
+hudPlanSprintBtn.addEventListener("click", () => switchTab("planner", "sessions"));
 hudManageChallengesBtn.addEventListener("click", () => switchTab("challenges"));
 hudClearSprintBtn.addEventListener("click", () => {
   sprintStore.clearSprint();
@@ -1150,7 +1242,7 @@ guideListEl.addEventListener("click", (ev) => {
   const entry = db.guideMaps.find((m) => (m.mapId ?? m.id) === mapId);
   if (!entry) return;
   sprintStore.setPlannedMapContext({ mapId: entry.mapId ?? mapId, name: entry.name, mobs: entry.mobs || [] });
-  switchTab("sessions");
+  switchTab("planner", "sessions");
 });
 
 challengesActiveList.addEventListener("click", (ev) => {
@@ -1387,6 +1479,10 @@ setInterval(() => void refreshEndpointStatus(), ENDPOINT_CONFIG.probeIntervalMs)
 
 renderSessionsPlanner();
 renderChallenges();
+buildView.syncFromSnapshot();
+buildView.render();
+portfolioView.render();
+void loadMarketCatalog(initialMarketSource);
 void initCodec();
 void loadCatalog();
 void refreshEndpointStatus();

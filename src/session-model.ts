@@ -8,6 +8,7 @@ import {
 } from "./constants.js";
 import type {
   CatalogData,
+  CharBuildSnapshot,
   FeedItemDescriptor,
   InitPayload,
   LevelProgress,
@@ -97,6 +98,7 @@ export function createSessionState(
     expWindow: [],
     mapSplits: Array.isArray(savedSplits) ? savedSplits : [],
     currentSplit: null,
+    charBuild: null,
   };
 }
 
@@ -137,6 +139,7 @@ interface PersistedLiveSnapshot {
   ch: number | null;
   events: number;
   currentSplitStartedTs: number | null;
+  charBuild?: CharBuildSnapshot | null;
 }
 
 export interface ApplyEventResult {
@@ -145,6 +148,8 @@ export interface ApplyEventResult {
   splitUpdated: boolean;
   levelChanged: boolean;
   jobChanged: boolean;
+  buildUpdated: boolean;
+  storageTransfer: { action: "deposit" | "withdraw"; itemId: number; qty: number; ts: number } | null;
 }
 
 /**
@@ -218,6 +223,9 @@ export class SessionModel {
       this.state.currentSplit =
         this.state.mapSplits.find((s) => s.started_ts === snap.currentSplitStartedTs) ?? null;
     }
+    if (snap.charBuild && typeof snap.charBuild === "object") {
+      this.state.charBuild = snap.charBuild;
+    }
   }
 
   public saveLiveSnapshot(): void {
@@ -252,6 +260,7 @@ export class SessionModel {
       ch: this.state.ch,
       events: this.state.events,
       currentSplitStartedTs: this.state.currentSplit?.started_ts ?? null,
+      charBuild: this.state.charBuild,
     };
     saveJson(this.storage, this.keys.liveSession, snap);
   }
@@ -556,9 +565,11 @@ export class SessionModel {
     let splitUpdated = false;
     let levelChanged = false;
     let jobChanged = false;
+    let buildUpdated = false;
+    let storageTransfer: ApplyEventResult["storageTransfer"] = null;
 
     if (!ev || !ev.type) {
-      return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
+      return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
     }
     const evTs = ev.ts || Date.now();
 
@@ -567,13 +578,13 @@ export class SessionModel {
         if (typeof ev.mob_id === "number") {
           this.stagePendingKill(ev.mob_id, evTs);
         }
-        return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
+        return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
       }
 
       case "exp_gain": {
         const gain = Number(ev.gain) || 0;
         if (!Number.isSafeInteger(gain) || Math.abs(gain) > SESSION_CONFIG.maxSingleExpGain) {
-          return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
+          return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
         }
         this.state.events++;
         this.recordActiveTime(evTs);
@@ -741,9 +752,41 @@ export class SessionModel {
         });
         break;
       }
+
+      case "char_build": {
+        this.state.events++;
+        const prog = this.setCharacterProgression(ev.level, ev.job);
+        levelChanged = prog.levelChanged;
+        jobChanged = prog.jobChanged;
+        this.state.charBuild = {
+          syncedAt: evTs,
+          level: this.state.level ?? (typeof ev.level === "number" ? ev.level : null),
+          job: this.state.job ?? (typeof ev.job === "number" ? ev.job : null),
+          str: Math.max(0, Math.round(Number(ev.str) || 0)),
+          dex: Math.max(0, Math.round(Number(ev.dex) || 0)),
+          int: Math.max(0, Math.round(Number(ev.int) || 0)),
+          luk: Math.max(0, Math.round(Number(ev.luk) || 0)),
+          ap: Math.max(0, Math.round(Number(ev.ap) || 0)),
+          sp: Math.max(0, Math.round(Number(ev.sp) || 0)),
+          equips: Array.isArray(ev.equips) ? ev.equips.map((e) => ({ ...e })) : [],
+          skills: ev.skills && typeof ev.skills === "object" ? { ...ev.skills } : {},
+        };
+        buildUpdated = true;
+        break;
+      }
+
+      case "storage_transfer": {
+        this.state.events++;
+        const itemId = Number(ev.item_id) || 0;
+        const qty = Math.max(1, Math.round(Number(ev.qty) || 1));
+        if (itemId > 0 && (ev.action === "deposit" || ev.action === "withdraw")) {
+          storageTransfer = { action: ev.action, itemId, qty, ts: evTs };
+        }
+        break;
+      }
     }
 
     this.saveLiveSnapshot();
-    return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged };
+    return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
   }
 }

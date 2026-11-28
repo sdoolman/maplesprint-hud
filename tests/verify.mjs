@@ -3,14 +3,26 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
-import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters } from "../web/js/catalog.js";
+import { buildGuideIndex, normalizeItems, normalizeMaps, normalizeMonsters, normalizeSkills } from "../web/js/catalog.js";
 import { CodecLoader, isCodecModule } from "../web/js/codec-loader.js";
+import {
+  buildInputFromSnapshot,
+  computeAccuracy,
+  computeBaseDamageRange,
+  computeHitRatePct,
+  computeHitsToKillDistribution,
+  parseSkillEffect,
+  renderSyncedGearHtml,
+  simulateAgainstMob,
+} from "../web/js/combat-calc.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
 import { compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { ICON_SOURCES, getIconSource, isIconSourceId } from "../web/js/icon-source.js";
 import { COZY_ATTRIBUTION, MARKET_SOURCES, getMarketSource, isMarketSourceId, normalizeCozyUsualPrices } from "../web/js/market-source.js";
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
+import { renderItemHistoryExpansionHtml, renderPortfolioAllocationHtml, renderPortfolioTrendSvg } from "../web/js/portfolio-charts.js";
+import { PortfolioStore } from "../web/js/portfolio-store.js";
 import { SessionModel } from "../web/js/session-model.js";
 import {
   SPRINT_CONFIG,
@@ -56,11 +68,12 @@ test("index.html uses cache-busted css/style.css and js/main.js module", () => {
   assert.equal(cssMatch[1], jsMatch[1], "css/style.css and js/main.js cache-buster versions should match");
 });
 
-test("all getEl()/requireEl() IDs exist uniquely in index.html", () => {
+test("all getEl()/requireEl() IDs across compiled js modules exist uniquely in index.html", () => {
   const htmlIds = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(htmlIds).size, htmlIds.length, "Duplicate element IDs found in index.html");
-  const requiredIds = [...mainJs.matchAll(/(?:getEl|requireEl)\("([^"]+)"\)/g)].map((m) => m[1]);
-  assert.ok(requiredIds.length > 0, "Expected getEl() calls in compiled js/main.js");
+  const allJs = jsFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+  const requiredIds = [...allJs.matchAll(/(?:getEl|requireEl)\("([^"]+)"\)/g)].map((m) => m[1]);
+  assert.ok(requiredIds.length > 0, "Expected getEl() calls in compiled web/js/*.js");
   for (const id of requiredIds) {
     assert.ok(htmlIds.includes(id), `Missing #${id} in index.html`);
   }
@@ -609,8 +622,12 @@ test("Phase 1 Challenges, Plan Sprint Here CTA, 5-tab navigation, and Live Feed 
   assert.match(guideHtml, /data-plan-map-id="10003090"/);
   assert.match(guideHtml, /Plan Sprint Here/);
 
-  // 5-tab nav + corner Setup + feed filter chips
-  assert.match(html, /id="tabSessions"/);
+  // Option B 4-tab nav + Planner & Vault sub-tabs + corner Setup + feed filter chips
+  assert.match(html, /id="tabPlanner"/);
+  assert.match(html, /id="subTabSessions"/);
+  assert.match(html, /id="subTabGuide"/);
+  assert.match(html, /id="subTabBuild"/);
+  assert.match(html, /id="subTabPortfolio"/);
   assert.match(html, /id="tabChallenges"/);
   assert.match(html, /id="feedFilters"/);
   assert.match(html, /data-feed-cat="challenges"/);
@@ -928,4 +945,184 @@ test("Encapsulated market-source provider: normalizes Cozy Markets payload by ga
   assert.equal(COZY_ATTRIBUTION.url, "https://cozy.markets");
   assert.match(html, /href="https:\/\/cozy\.markets"[^>]*>Prices from Cozy Markets<\/a>/);
   assert.ok(!readFileSync(path.join(srcDir, "constants.ts"), "utf8").includes("CONSUMABLE_SHOP_PRICES"), "constants.ts must not contain hardcoded shop prices");
+});
+
+test("Phase 2 (R9): Skills normalization, synced char_build ingestion, combat damage range, Hit %, and exact Hits-to-Kill distribution", () => {
+  const skills = normalizeSkills({
+    warrior: [
+      {
+        class_name: "Warrior",
+        job: "1st Job",
+        skills: [
+          {
+            id: "1001001",
+            name: "Power Strike",
+            class_name: "Warrior",
+            job: "1st Job",
+            max_level: 20,
+            attack_count: 1,
+            mob_count: 1,
+            mechanics: { kind: "action_hitbox" },
+            all_level_stats: ["MP -4; Damage 165%", "MP -12; Damage 260%"],
+          },
+          {
+            id: "1000002",
+            name: "Precise Strikes",
+            class_name: "Warrior",
+            job: "1st Job",
+            max_level: 20,
+            mechanics: { kind: "passive" },
+            all_level_stats: ["Accuracy +1, Critical Rate +1%"],
+          },
+        ],
+      },
+      {
+        class_name: "Spearman",
+        job: "2nd Job",
+        skills: [
+          {
+            id: "1300001",
+            name: "Polearm Mastery",
+            class_name: "Spearman",
+            job: "2nd Job",
+            max_level: 20,
+            mechanics: { kind: "passive" },
+            all_level_stats: ["Polearm Mastery level 1, Speed +1"],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(skills[1001001]?.name, "Power Strike");
+  assert.equal(parseSkillEffect(skills[1001001], 2).damagePct, 260);
+
+  const items = normalizeItems({
+    items: [
+      { id: 1442004, name: "Mithril Pole Arm", category: "Equipment", stats: { incWAT: 55, attackSpeed: 8 } },
+    ],
+  });
+  assert.equal(items[1442004]?.stats?.incWAT, 55);
+
+  const storage = createMemoryStorage();
+  const model = new SessionModel({ storage });
+  const buildRes = model.applyEvent(
+    {
+      type: "char_build",
+      level: 32,
+      job: 130,
+      str: 121,
+      dex: 51,
+      int: 4,
+      luk: 4,
+      ap: 0,
+      sp: 1,
+      equips: [
+        { slot: 11, item_id: 1442004, str: 0, dex: 0, int: 0, luk: 0, max_hp: 0, max_mp: 0, wa: 55, ma: 0, wdef: 0, mdef: 0, acc: 0, eva: 0, crt: 0, crd: 0 },
+      ],
+      skills: { 1000002: 15, 1001001: 2, 1300001: 5 },
+    },
+    { maps: {}, mobs: {}, items }
+  );
+  assert.equal(buildRes.buildUpdated, true);
+  assert.equal(model.state.charBuild?.str, 121);
+
+  const input = buildInputFromSnapshot(model.state.charBuild, 32, 130, 1510, items, skills);
+  assert.equal(input.wa, 55);
+  assert.equal(input.masteryLevel, 5);
+  assert.equal(input.skillId, 1001001);
+  assert.ok(computeAccuracy(input) >= 55);
+
+  const range = computeBaseDamageRange(input);
+  assert.ok(range.min > 0 && range.max > range.min);
+
+  const hitHigh = computeHitRatePct(80, 32, 25, 15);
+  const hitLow = computeHitRatePct(30, 32, 40, 25);
+  assert.equal(hitHigh.hitPct, 100);
+  assert.ok(hitLow.hitPct < 100);
+
+  const mob = { name: "Wild Boar", level: 25, hp: 510, exp: 46, pad: 131, pdd: 20, eva: 15, undead: false };
+  const simBase = simulateAgainstMob(input, 22, mob, skills[1001001]);
+  const simBoosted = simulateAgainstMob({ ...input, wa: input.wa + 30, buffs: { ...input.buffs, hyper_body: true } }, 22, mob, skills[1001001]);
+  assert.equal(simBase.hitRatePct, 100);
+  assert.ok(simBase.hitsDist.length > 0);
+  assert.ok(simBoosted.maxCastDmg > simBase.maxCastDmg);
+  assert.ok(simBoosted.avgHits <= simBase.avgHits);
+  assert.ok(simBoosted.hitsToDie > simBase.hitsToDie, "Hyper Body must increase survivability hits-to-die");
+
+  const distRes = computeHitsToKillDistribution(500, 180, 260, 1.0, 0.05, 1.4);
+  const pctSum = distRes.dist.reduce((s, d) => s + d.pct, 0);
+  assert.ok(pctSum >= 98 && pctSum <= 102);
+
+  const gearHtml = renderSyncedGearHtml(model.state.charBuild, items, skills);
+  assert.match(gearHtml, /Mithril Pole Arm/);
+  assert.match(gearHtml, /\+55 WA/);
+  assert.match(gearHtml, /Power Strike/);
+});
+
+test("Phase 2 (R12): PortfolioStore stays disarmed by default, records armed storage transfers, computes P/L + allocation donut & trend SVG", () => {
+  const storage = createMemoryStorage();
+  const store = new PortfolioStore({ storage });
+  const items = {
+    2040807: { name: "Scroll for Gloves for ATT 60%", cat: "Use", price: 1 },
+    4000015: { name: "Firewood", cat: "Etc", price: 12 },
+  };
+  const market = {
+    2040807: { cozyItemId: 501, gameId: 2040807, name: "Gloves ATT 60%", usual: 1_500_000, basis: "sold", window: "week", listings: 10, sales: 6, url: "https://cozy.markets/items/501" },
+  };
+
+  // Disarmed by default: live storage_transfer MUST be ignored
+  assert.equal(store.isArmed, false);
+  assert.equal(store.applyStorageTransfer({ action: "deposit", itemId: 2040807, qty: 2 }, items, market), false);
+  assert.equal(store.holdings.length, 0);
+
+  // Armed mode: records deposit & withdraw accurately, then disarms on stopBankSync
+  store.startBankSync(100_000);
+  assert.equal(store.isArmed, true);
+  assert.equal(store.applyStorageTransfer({ action: "deposit", itemId: 2040807, qty: 2, ts: 101_000 }, items, market), true);
+  assert.equal(store.applyStorageTransfer({ action: "deposit", itemId: 4000015, qty: 50, ts: 102_000 }, items, market), true);
+  assert.equal(store.applyStorageTransfer({ action: "withdraw", itemId: 4000015, qty: 10, ts: 103_000 }, items, market), true);
+  const log = store.stopBankSync();
+  assert.equal(store.isArmed, false);
+  assert.equal(log.length, 3);
+
+  // Edit Avg Cost to 1,000,000 -> unrealized profit = (1.5M - 1.0M) * 2 = +1,000,000
+  store.updateHoldingField(2040807, { avgCost: 1_000_000 }, items, market);
+  const summary = store.evaluate(items, market);
+  assert.equal(summary.holdings.length, 2);
+  assert.equal(summary.totalValue, 3_000_480); // 2 * 1.5M + 40 * 12 NPC
+  assert.equal(summary.unrealizedPL, 1_000_480);
+  assert.equal(summary.allocation.length, 2);
+  assert.equal(summary.categoryBreakdown[0].category, "Scrolls");
+
+  // Persistence survives reload
+  const reloaded = new PortfolioStore({ storage });
+  assert.equal(reloaded.holdings.length, 2);
+  assert.equal(reloaded.holdings.find((h) => h.itemId === 4000015)?.qty, 40);
+
+  // SVG charts & 30-day history panel render cleanly
+  const trendSvg = renderPortfolioTrendSvg(summary);
+  assert.match(trendSvg, /<svg class="pf-chart-svg"/);
+  const allocHtml = renderPortfolioAllocationHtml(summary);
+  assert.match(allocHtml, /pf-donut-big/);
+  assert.match(allocHtml, /Scrolls/);
+  const histHtml = renderItemHistoryExpansionHtml(
+    {
+      cozyItemId: 501,
+      name: "Gloves ATT 60%",
+      usual: 1_500_000,
+      change7d: 12.4,
+      low7d: 1_300_000,
+      high7d: 1_600_000,
+      url: "https://cozy.markets/items/501",
+      history: [
+        { day: "2026-11-01", usual: 1_320_000 },
+        { day: "2026-11-15", usual: 1_450_000 },
+        { day: "2026-11-28", usual: 1_500_000 },
+      ],
+    },
+    false,
+    ""
+  );
+  assert.match(histHtml, /\+12\.4% \(7d\)/);
+  assert.match(histHtml, /pf-spark-svg/);
 });
