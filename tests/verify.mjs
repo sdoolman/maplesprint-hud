@@ -16,6 +16,8 @@ import {
   simulateAgainstMob,
 } from "../web/js/combat-calc.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, classifyItemDrop, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, matchesDropFilter, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
+import { buildMergedItemCatalog, resolveItemFromQuery, resolveMobFromQuery, searchMergedItems } from "../web/js/catalog-search.js";
+import { buildMapLookupUrls, buildMobLookupUrls } from "../web/js/external-links.js";
 import { DropHunterStore, buildItemLookupUrls, matchesItemSearch, rankMapsForDrop } from "../web/js/drop-hunter.js";
 import { ENDPOINT_CONFIG, buildWireGuardConfFilename, compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
@@ -1367,4 +1369,26 @@ test("Phase 3 3-Part Net Balance (FM+NPC), Drop Classification, and Top 20 Pace 
   assert.ok(frenzy && frenzy.metric === "pace_kpm" && frenzy.minKpm === 46);
   // Fixed challenge stays untouched
   assert.equal(calibrated.find((c) => c.id === "ch_level_up")?.target, 1);
+});
+
+test("Shared catalog-search & external-links: unified OSMS+Cozy item/mob lookup and centralized Henesys/MeowDB URLs", () => {
+  const mapUrls = buildMapLookupUrls(10003090);
+  assert.equal(mapUrls.henesys, "https://henesys.gg/maps/10003090");
+  assert.equal(mapUrls.meowdb, "https://meowdb.com/msclassic/maps/010003090");
+
+  const mobUrls = buildMobLookupUrls(2230101, "Wild Boar");
+  assert.equal(mobUrls.henesys, "https://henesys.gg/monsters/wild-boar");
+  assert.equal(mobUrls.meowdb, "https://meowdb.com/msclassic/monsters?search=Wild%20Boar");
+
+  const items = {
+    2040801: { name: "Gloves Attack Scroll: Intermediate", cat: "Scroll", price: null, successRate: 60, searchTerms: "glove attack intermediate 60%" },
+  };
+  const market = {
+    2040801: { cozyItemId: 10, gameId: 2040801, name: "Scroll for Gloves for ATT 60%", usual: 4_500_000, basis: "sold", window: "7d", listings: 5, sales: 12, url: "https://cozy.markets/items/10" },
+  };
+  const merged = buildMergedItemCatalog(items, market);
+  assert.equal(merged.get(2040801)?.fmUsual, 4_500_000);
+  assert.equal(searchMergedItems(merged, "gloves att 60%")[0]?.id, 2040801);
+  assert.equal(resolveItemFromQuery("gfa 60", items, market)?.id, 2040801);
+  assert.equal(resolveMobFromQuery("wild boar", { 2230101: { name: "Wild Boar", level: 25, undead: false } })?.id, 2230101);
 });

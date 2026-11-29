@@ -1,8 +1,6 @@
 import { escapeHtml, formatCompact, formatDuration } from "./constants.js";
+import { buildMapLookupUrls } from "./external-links.js";
 import type { GuideMapEntry, GuideMapMob, MapRecord, MapSplit, MobKillTally, MobRecord } from "./types.js";
-
-const MEOWDB_MAP_BASE = "https://meowdb.com/msclassic/maps/";
-const HENESYS_MAP_BASE = "https://henesys.gg/maps/";
 
 /** Configurable scoring weights & filter thresholds for Best Maps recommendations. */
 export const GUIDE_CONFIG = Object.freeze({
@@ -293,8 +291,7 @@ function buildScoreBreakdownHtml(entry: RankedGuideEntry): string {
 }
 
 function buildMapLinksHtml(mapId: number, safeMapName: string, shortHenesysLabel = false): string {
-  const meowUrl = `${MEOWDB_MAP_BASE}${String(mapId).padStart(9, "0")}`;
-  const henesysUrl = `${HENESYS_MAP_BASE}${mapId}`;
+  const { meowdb: meowUrl, henesys: henesysUrl } = buildMapLookupUrls(mapId);
   const henesysLabel = shortHenesysLabel ? "Henesys ↗" : "Henesys.gg ↗";
   return `<a class="hs-link" href="${meowUrl}" target="_blank" rel="noopener noreferrer" title="View ${safeMapName} on MeowDB">MeowDB ↗</a> <a class="hs-link" href="${henesysUrl}" target="_blank" rel="noopener noreferrer" title="View ${safeMapName} on Henesys.gg">${henesysLabel}</a>`;
 }

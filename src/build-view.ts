@@ -1,3 +1,4 @@
+import { populateMobDatalist, resolveMobFromQuery } from "./catalog-search.js";
 import {
   BUFF_DESCRIPTORS,
   attackIntervalForSpeed,
@@ -150,19 +151,10 @@ export class BuildViewController {
     });
 
     const addMobFromSearch = (): void => {
-      const q = this.mobSearchInput.value.trim().toLowerCase();
-      if (!q) return;
-      const mobs = this.deps.getCatalog().mobs;
-      const idMatch = q.match(/#(\d+)$/);
-      let foundId: number | null = idMatch ? Number(idMatch[1]) : null;
-      if (foundId === null || !mobs[foundId]) {
-        const exact = Object.entries(mobs).find(([, m]) => m.name.toLowerCase() === q);
-        const partial = exact ?? Object.entries(mobs).find(([, m]) => m.name.toLowerCase().includes(q));
-        foundId = partial ? Number(partial[0]) : null;
-      }
-      if (foundId !== null && mobs[foundId]) {
-        this.hiddenMobIds.delete(foundId);
-        if (!this.pinnedMobIds.includes(foundId)) this.pinnedMobIds.unshift(foundId);
+      const mob = resolveMobFromQuery(this.mobSearchInput.value, this.deps.getCatalog().mobs);
+      if (mob) {
+        this.hiddenMobIds.delete(mob.id);
+        if (!this.pinnedMobIds.includes(mob.id)) this.pinnedMobIds.unshift(mob.id);
         this.mobSearchInput.value = "";
         this.render();
       }
@@ -243,16 +235,7 @@ export class BuildViewController {
   private ensureCatalogOptions(): void {
     const catalog = this.deps.getCatalog();
     if (!this.datalistPopulated && Object.keys(catalog.mobs).length > 0) {
-      const frag = document.createDocumentFragment();
-      const sorted = Object.entries(catalog.mobs)
-        .filter(([, m]) => m && m.name && m.hp && m.level)
-        .sort((a, b) => (a[1].level ?? 0) - (b[1].level ?? 0) || a[1].name.localeCompare(b[1].name));
-      for (const [id, m] of sorted) {
-        const opt = document.createElement("option");
-        opt.value = `${m.name} (Lv.${m.level}) #${id}`;
-        frag.append(opt);
-      }
-      this.mobDatalist.replaceChildren(frag);
+      populateMobDatalist(this.mobDatalist, catalog.mobs);
       this.datalistPopulated = true;
     }
 

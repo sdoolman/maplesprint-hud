@@ -1,3 +1,4 @@
+import { populateItemDatalist, resolveItemFromQuery } from "./catalog-search.js";
 import { escapeHtml, formatCompact } from "./constants.js";
 import { getEl } from "./dom.js";
 import { createItemIconImg, type IconSourceId } from "./icon-source.js";
@@ -127,29 +128,12 @@ export class PortfolioViewController {
     });
   }
 
-  private resolveItemFromInput(rawText: string): { itemId: number; name?: string } | null {
-    const q = rawText.trim();
-    if (!q) return null;
-    const catalogItems = this.deps.getCatalog().items;
-    const hashId = q.match(/#(\d+)$/);
-    if (hashId) {
-      const id = Number(hashId[1]);
-      return { itemId: id, name: catalogItems[id]?.name };
-    }
-    if (/^\d{4,8}$/.test(q)) {
-      const id = Number(q);
-      return { itemId: id, name: catalogItems[id]?.name };
-    }
-    const lower = q.toLowerCase();
-    const exact = Object.entries(catalogItems).find(([, it]) => it.name.toLowerCase() === lower);
-    if (exact) return { itemId: Number(exact[0]), name: exact[1].name };
-    const partial = Object.entries(catalogItems).find(([, it]) => it.name.toLowerCase().includes(lower));
-    if (partial) return { itemId: Number(partial[0]), name: partial[1].name };
-    return null;
-  }
-
   private submitManualAdd(): void {
-    const resolved = this.resolveItemFromInput(this.addItemInput.value);
+    const resolved = resolveItemFromQuery(
+      this.addItemInput.value,
+      this.deps.getCatalog().items,
+      this.deps.getMarketCatalog().byGameId
+    );
     if (!resolved) {
       this.deps.onToast("Item Not Found", "Pick an item from the search list or enter its numeric OSMS item ID.");
       return;
@@ -159,7 +143,7 @@ export class PortfolioViewController {
     const rawMarket = this.addMarketInput.value.trim();
     const customMarketPrice = rawMarket === "" ? null : Math.max(0, Math.round(Number(rawMarket) || 0));
     this.deps.store.upsertHolding(
-      { itemId: resolved.itemId, name: resolved.name, qty, avgCost, customMarketPrice },
+      { itemId: resolved.id, name: resolved.name, qty, avgCost, customMarketPrice },
       this.deps.getCatalog().items,
       this.deps.getMarketCatalog().byGameId
     );
@@ -188,17 +172,9 @@ export class PortfolioViewController {
   private ensureItemDatalist(): void {
     if (this.datalistPopulated) return;
     const items = this.deps.getCatalog().items;
-    const entries = Object.entries(items);
-    if (entries.length === 0) return;
-    const frag = document.createDocumentFragment();
-    // Prioritize scrolls, equips, ores/etc for snappy browser datalist autocomplete
-    entries.sort((a, b) => a[1].name.localeCompare(b[1].name));
-    for (const [id, it] of entries.slice(0, 2500)) {
-      const opt = document.createElement("option");
-      opt.value = `${it.name} #${id}`;
-      frag.append(opt);
-    }
-    this.itemDatalist.replaceChildren(frag);
+    const market = this.deps.getMarketCatalog().byGameId;
+    if (Object.keys(items).length === 0 && Object.keys(market).length === 0) return;
+    populateItemDatalist(this.itemDatalist, items, market, 2500);
     this.datalistPopulated = true;
   }
 

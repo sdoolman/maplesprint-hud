@@ -1,16 +1,13 @@
 import { BuildViewController } from "./build-view.js";
 import { fetchCatalog } from "./catalog.js";
+import { ChallengesViewController } from "./challenges-view.js";
 import { CodecLoader } from "./codec-loader.js";
 import {
   AUTO_PAUSE_IDLE_MS,
-  CLASSIC_EXP_TABLE,
   DEFAULT_DB,
-  DEFAULT_VALUABLE_DROP_MIN,
-  DROP_FILTER_LABELS,
   JOB_NAMES,
   MAX_CLASSIC_LEVEL,
   base64ToBytes,
-  escapeHtml,
   formatCompact,
   formatDuration,
   loadClassicTables,
@@ -30,6 +27,7 @@ import {
   sanitizeEndpointUrl,
   type EndpointProbeResult,
 } from "./endpoint.js";
+import { downloadTextFile } from "./external-links.js";
 import { FeedView, ToastView } from "./feed-view.js";
 import { renderGuideHtml } from "./guide.js";
 import { createItemIconImg, getIconSource, type IconSourceId } from "./icon-source.js";
@@ -44,20 +42,12 @@ import { PipOverlay } from "./pip.js";
 import { PortfolioStore } from "./portfolio-store.js";
 import { PortfolioViewController } from "./portfolio-view.js";
 import { SessionModel } from "./session-model.js";
-import {
-  SPRINT_CONFIG,
-  SprintStore,
-  createTargetSprint,
-  renderChallengesTabHtml,
-  renderHudChallengesHtml,
-} from "./sprints.js";
+import { SprintStore, createTargetSprint } from "./sprints.js";
 import { TimelineStore, type ComputedTimeline } from "./timeline-model.js";
 import { TimelineView } from "./timeline-view.js";
 import type {
   CatalogData,
   ChallengeMobContext,
-  ChallengeTemplate,
-  DropFilterKind,
   MeasuredRates,
   PlannerSubTab,
   ServerMessage,
@@ -147,21 +137,7 @@ const quickGoalStartBtn = getEl("quickGoalStartBtn");
 const hudSprintTrack = getEl("hudSprintTrack");
 const hudSprintBar = getEl("hudSprintBar");
 const hudManageChallengesBtn = getEl("hudManageChallengesBtn");
-const hudChallengesList = getEl("hudChallengesList");
 const feedFiltersEl = getEl("feedFilters");
-
-const challengesActiveZone = getEl("challengesActiveZone");
-const challengesLibraryZone = getEl("challengesLibraryZone");
-const activeChallengesCount = getEl("activeChallengesCount");
-const weeklySprintsTag = getEl("weeklySprintsTag");
-const syncChallengesBtn = getEl("syncChallengesBtn");
-const resetChallengesSyncBtn = getEl("resetChallengesSyncBtn");
-const rerollAllChallengesBtn = getEl("rerollAllChallengesBtn");
-const clearChallengesBtn = getEl("clearChallengesBtn");
-const challengesActiveList = getEl("challengesActiveList");
-const challengeCategoryFilter = getEl("challengeCategoryFilter");
-const challengeConfigDrawer = getEl("challengeConfigDrawer");
-const challengesLibraryList = getEl("challengesLibraryList");
 
 const charLevelBadge = getEl("charLevelBadge");
 const charJobBadge = getEl("charJobBadge");
@@ -482,11 +458,7 @@ function connectToEndpoint(): void {
 downloadWgConfBtn.addEventListener("click", async () => {
   const text = await fetchWireGuardConf(endpointInput.value, state.observedWgPort);
   const filename = buildWireGuardConfFilename();
-  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
+  downloadTextFile(filename, text, "text/plain;charset=utf-8");
   toastView.show("WireGuard Config Ready", `Saved ${filename} — import directly into WireGuard.`);
 });
 
@@ -680,11 +652,11 @@ function exportTimelineCsv(computed: ComputedTimeline): void {
       b.drops,
     ].join(",");
   });
-  const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `maplesprint-sprints-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
+  downloadTextFile(
+    `maplesprint-sprints-${new Date().toISOString().slice(0, 10)}.csv`,
+    [header, ...lines].join("\n"),
+    "text/csv;charset=utf-8"
+  );
 }
 
 const timelineView = new TimelineView(timelineStore, timelineRoot, () => db.maps, {
@@ -821,23 +793,35 @@ function getEffectiveGuideLevel(): number {
   );
 }
 
+const challengesView = new ChallengesViewController({
+  store: sprintStore,
+  getCatalog: () => db,
+  getMarketPrices: () => marketCatalog.byGameId,
+  getEffectiveLevel: getEffectiveGuideLevel,
+  getMobContext: getChallengeMobContext,
+  getAutoSprintsCount: () => timelineStore.compute().sprints.length,
+  getPaceProfile: () => {
+    const pace = timelineStore.getPaceProfile();
+    if (pace.hasData) return pace;
+    const live = sessionModel.computeMeasuredRates();
+    if (live.xph || live.kpm) {
+      return {
+        hasData: true,
+        xph: Math.round(live.xph || 0),
+        kpm: Number((live.kpm || 0).toFixed(1)),
+        netMph: Math.round(live.mph || 0),
+        grossMph: Math.round(live.mph || 0),
+        dmgPerMin: 0,
+        sprintsCount: 0,
+      };
+    }
+    return pace;
+  },
+  onToast: (title, msg) => toastView.show(title, msg),
+});
+
 function renderChallenges(): void {
-  const lib = sprintStore.getLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
-  const autoSprints = timelineStore.compute().sprints.length;
-  activeChallengesCount.textContent = `${sprintStore.activeChallenges.length} / ${SPRINT_CONFIG.maxActiveChallenges} active`;
-  weeklySprintsTag.textContent = `${autoSprints} auto-sprint${autoSprints === 1 ? "" : "s"}`;
-  resetChallengesSyncBtn.classList.toggle("hidden", !sprintStore.paceProfile?.hasData);
-  syncChallengesBtn.classList.toggle("active", Boolean(sprintStore.paceProfile?.hasData));
-  hudChallengesList.innerHTML = renderHudChallengesHtml(sprintStore.activeChallenges);
-  if (!viewChallenges.classList.contains("hidden")) {
-    const { activeHtml, libHtml } = renderChallengesTabHtml(
-      sprintStore.activeChallenges,
-      lib,
-      challengeCategoryFilter.value || "All"
-    );
-    challengesActiveList.innerHTML = activeHtml;
-    challengesLibraryList.innerHTML = libHtml;
-  }
+  challengesView.render();
 }
 
 function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: MeasuredRates): void {
@@ -1100,174 +1084,6 @@ quickGoalStartBtn.addEventListener("click", () => {
   launchQuickGoal(type, val);
 });
 
-// --- Inline Challenge Customizer Drawer (Top 20 Configurable Challenges) ---
-let editingChallengeTemplate: ChallengeTemplate | null = null;
-
-function closeChallengeConfigDrawer(): void {
-  editingChallengeTemplate = null;
-  challengeConfigDrawer.classList.add("hidden");
-  challengeConfigDrawer.innerHTML = "";
-}
-
-function openChallengeConfigDrawer(tpl: ChallengeTemplate): void {
-  editingChallengeTemplate = { ...tpl };
-  const lv = getEffectiveGuideLevel();
-  const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
-
-  let fieldsHtml = "";
-  if (tpl.metric === "exp") {
-    const pct = tpl.pctTarget ?? Math.max(1, Math.round((tpl.target / reqExp) * 100));
-    fieldsHtml = `<label class="tl-rule-field"><span>Target +% EXP</span><input id="chCfgPrimary" type="number" min="1" max="500" value="${pct}" /></label>`;
-  } else if (tpl.metric === "mob_kills") {
-    const mobOpts = Object.entries(db.mobs)
-      .slice(0, 800)
-      .map(([id, m]) => `<option value="${escapeHtml(m.name)} #${id}"></option>`)
-      .join("");
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Monster</span><input id="chCfgEntity" type="search" list="chCfgMobList" value="${escapeHtml(tpl.mobName || `Mob #${tpl.mobId}`)} #${tpl.mobId}" /><datalist id="chCfgMobList">${mobOpts}</datalist></label>
-      <label class="tl-rule-field"><span>Kill Target</span><input id="chCfgPrimary" type="number" min="1" max="100000" value="${tpl.target}" /></label>`;
-  } else if (tpl.metric === "specific_item") {
-    const itemMap = new Map<number, string>();
-    for (const [id, it] of Object.entries(db.items)) itemMap.set(Number(id), it.name);
-    for (const [id, m] of Object.entries(marketCatalog.byGameId)) if (m.name) itemMap.set(Number(id), m.name);
-    const itemOpts = [...itemMap.entries()]
-      .slice(0, 1200)
-      .map(([id, name]) => `<option value="${escapeHtml(name)} #${id}"></option>`)
-      .join("");
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Item / Scroll</span><input id="chCfgEntity" type="search" list="chCfgItemList" value="${escapeHtml(tpl.itemName || `Item #${tpl.itemId}`)} #${tpl.itemId}" /><datalist id="chCfgItemList">${itemOpts}</datalist></label>
-      <label class="tl-rule-field"><span>Quantity</span><input id="chCfgPrimary" type="number" min="1" max="9999" value="${tpl.target}" /></label>`;
-  } else if (tpl.metric === "drop_category") {
-    const filterOpts = (Object.keys(DROP_FILTER_LABELS) as DropFilterKind[])
-      .map((k) => `<option value="${k}" ${tpl.dropFilter === k ? "selected" : ""}>${escapeHtml(DROP_FILTER_LABELS[k])}</option>`)
-      .join("");
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Drop Kind</span><select id="chCfgDropFilter">${filterOpts}</select></label>
-      <label class="tl-rule-field"><span>Count</span><input id="chCfgPrimary" type="number" min="1" max="10000" value="${tpl.target}" /></label>
-      <label class="tl-rule-field"><span>Valuable Min FM</span><input id="chCfgSecondary" type="number" min="1000" step="5000" value="${tpl.minValue ?? DEFAULT_VALUABLE_DROP_MIN}" /></label>`;
-  } else if (tpl.metric === "untouchable") {
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Kill Target</span><input id="chCfgPrimary" type="number" min="10" max="10000" value="${tpl.target}" /></label>
-      <label class="tl-rule-field"><span>Max Damage Cap</span><input id="chCfgSecondary" type="number" min="100" step="250" value="${tpl.damageCap}" /></label>`;
-  } else if (tpl.metric === "frugal") {
-    const pct = tpl.pctTarget ?? Math.max(1, Math.round((tpl.target / reqExp) * 100));
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Target +% EXP</span><input id="chCfgPrimary" type="number" min="1" max="500" value="${pct}" /></label>
-      <label class="tl-rule-field"><span>Max Potions</span><input id="chCfgSecondary" type="number" min="0" max="500" value="${tpl.potionCap}" /></label>`;
-  } else if (tpl.metric === "pace_xph") {
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Duration (min)</span><input id="chCfgPrimary" type="number" min="1" max="240" value="${tpl.target}" /></label>
-      <label class="tl-rule-field"><span>Min EXP/h</span><input id="chCfgSecondary" type="number" min="1000" step="5000" value="${tpl.minXph}" /></label>`;
-  } else if (tpl.metric === "pace_kpm") {
-    fieldsHtml = `
-      <label class="tl-rule-field"><span>Duration (min)</span><input id="chCfgPrimary" type="number" min="1" max="240" value="${tpl.target}" /></label>
-      <label class="tl-rule-field"><span>Min Kills/m</span><input id="chCfgSecondary" type="number" min="1" max="500" value="${tpl.minKpm}" /></label>`;
-  } else {
-    fieldsHtml = `<label class="tl-rule-field"><span>Target (${escapeHtml(tpl.unit)})</span><input id="chCfgPrimary" type="number" min="1" max="100000000" value="${tpl.target}" /></label>`;
-  }
-
-  challengeConfigDrawer.innerHTML = `
-    <div class="ch-cfg-head">
-      <strong>Customize: ${escapeHtml(tpl.title)}</strong>
-      <button type="button" class="pill wake" data-ch-cfg-cancel="1">Cancel</button>
-    </div>
-    <div class="ch-cfg-fields">${fieldsHtml}</div>
-    <div class="ch-cfg-foot">
-      <button type="button" class="btn primary" data-ch-cfg-save="1">Save &amp; Pin to Board</button>
-    </div>
-  `;
-  challengeConfigDrawer.classList.remove("hidden");
-}
-
-challengeConfigDrawer.addEventListener("click", (ev) => {
-  const target = ev.target instanceof Element ? ev.target : null;
-  if (target?.closest("[data-ch-cfg-cancel]")) {
-    closeChallengeConfigDrawer();
-    return;
-  }
-  if (!target?.closest("[data-ch-cfg-save]") || !editingChallengeTemplate) return;
-
-  const tpl = editingChallengeTemplate;
-  const primary = Math.max(1, Number((document.getElementById("chCfgPrimary") as HTMLInputElement | null)?.value) || tpl.target);
-  const secondary = Math.max(0, Number((document.getElementById("chCfgSecondary") as HTMLInputElement | null)?.value) || 0);
-  const entityRaw = (document.getElementById("chCfgEntity") as HTMLInputElement | null)?.value?.trim() || "";
-  const lv = getEffectiveGuideLevel();
-  const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
-
-  let custom: ChallengeTemplate = { ...tpl };
-  if (tpl.metric === "exp") {
-    custom = { ...tpl, pctTarget: primary, target: Math.max(500, Math.round(reqExp * (primary / 100))), title: `Gain +${primary}% EXP` };
-  } else if (tpl.metric === "mob_kills") {
-    const idMatch = entityRaw.match(/#(\d+)\s*$/) || entityRaw.match(/^(\d+)$/);
-    let mobId = idMatch ? Number(idMatch[1]) : tpl.mobId;
-    let mobName = db.mobs[mobId]?.name || tpl.mobName || `Mob #${mobId}`;
-    if (!idMatch && entityRaw) {
-      const found = Object.entries(db.mobs).find(([, m]) => m.name.toLowerCase().includes(entityRaw.toLowerCase()));
-      if (found) {
-        mobId = Number(found[0]);
-        mobName = found[1].name;
-      }
-    }
-    custom = { ...tpl, id: `ch_mob_${mobId}`, mobId, mobName, target: primary, title: `Hunt ${primary}× ${mobName}` };
-  } else if (tpl.metric === "specific_item") {
-    const idMatch = entityRaw.match(/#(\d+)\s*$/) || entityRaw.match(/^(\d+)$/);
-    let itemId = idMatch ? Number(idMatch[1]) : tpl.itemId;
-    let itemName = db.items[itemId]?.name || marketCatalog.byGameId[itemId]?.name || tpl.itemName || `Item #${itemId}`;
-    if (!idMatch && entityRaw) {
-      const low = entityRaw.toLowerCase();
-      const foundMarket = Object.entries(marketCatalog.byGameId).find(([, m]) => m.name?.toLowerCase().includes(low));
-      const foundDb = Object.entries(db.items).find(([, it]) => it.name.toLowerCase().includes(low));
-      if (foundMarket) {
-        itemId = Number(foundMarket[0]);
-        itemName = foundMarket[1].name || `Item #${itemId}`;
-      } else if (foundDb) {
-        itemId = Number(foundDb[0]);
-        itemName = foundDb[1].name;
-      }
-    }
-    custom = { ...tpl, id: `ch_item_${itemId}`, itemId, itemName, target: primary, title: `Loot ${primary}× ${itemName}` };
-  } else if (tpl.metric === "drop_category") {
-    const dropFilter = ((document.getElementById("chCfgDropFilter") as HTMLSelectElement | null)?.value || tpl.dropFilter) as DropFilterKind;
-    const minValue = Math.max(1000, secondary || DEFAULT_VALUABLE_DROP_MIN);
-    const label =
-      dropFilter === "valuable"
-        ? `Loot ${primary} Valuable Drops (≥ ${formatCompact(minValue)} FM)`
-        : `Loot ${primary} ${DROP_FILTER_LABELS[dropFilter]}`;
-    custom = { ...tpl, id: `ch_drop_${dropFilter}_${primary}`, dropFilter, minValue, target: primary, unit: dropFilter === "all" ? "drops" : dropFilter, title: label };
-  } else if (tpl.metric === "untouchable") {
-    const cap = Math.max(100, secondary || tpl.damageCap);
-    custom = { ...tpl, target: primary, damageCap: cap, title: `Untouchable: ${primary} kills < ${cap.toLocaleString()} dmg` };
-  } else if (tpl.metric === "frugal") {
-    const cap = Math.max(0, secondary);
-    custom = { ...tpl, pctTarget: primary, target: Math.max(500, Math.round(reqExp * (primary / 100))), potionCap: cap, title: `Frugal: +${primary}% EXP ≤ ${cap} pots` };
-  } else if (tpl.metric === "pace_xph") {
-    const minXph = Math.max(1000, secondary || tpl.minXph);
-    custom = { ...tpl, target: primary, minXph, title: `Speedrun: ≥ ${formatCompact(minXph)} EXP/h for ${primary}m` };
-  } else if (tpl.metric === "pace_kpm") {
-    const minKpm = Math.max(1, secondary || tpl.minKpm);
-    custom = { ...tpl, target: primary, minKpm, title: `Kill Frenzy: ≥ ${minKpm} kills/m for ${primary}m` };
-  } else if (tpl.metric === "kills") {
-    custom = { ...tpl, target: primary, title: `Slay ${primary.toLocaleString()} monsters` };
-  } else if (tpl.metric === "mesos") {
-    custom = { ...tpl, target: primary, title: `Earn ${formatCompact(primary)} gross (mesos + drops)` };
-  } else if (tpl.metric === "mesos_net") {
-    custom = { ...tpl, target: primary, title: `Net Profit +${formatCompact(primary)} (after supplies)` };
-  } else if (tpl.metric === "jackpot") {
-    custom = { ...tpl, target: primary, title: `Jackpot Drop ≥ ${formatCompact(primary)} FM` };
-  } else if (tpl.metric === "maps") {
-    custom = { ...tpl, target: primary, title: `Train across ${primary} hunting maps` };
-  } else if (tpl.metric === "active_mins") {
-    custom = { ...tpl, target: primary, title: `${primary} min active grinding` };
-  } else if (tpl.metric === "weekly_sprints") {
-    custom = { ...tpl, target: primary, title: `Complete ${primary} auto-sprints` };
-  }
-
-  sprintStore.pinCustomChallenge(custom);
-  closeChallengeConfigDrawer();
-  renderChallenges();
-  toastView.show("Challenge Pinned", custom.title);
-});
-
 // --- Navigation & UI Event Wiring (4 Top Tabs + 3-Way Planner & Vault) ---
 const TAB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, TabRoute]> = [
   [tabHud, viewHud, "hud"],
@@ -1363,154 +1179,6 @@ guideListEl.addEventListener("click", (ev) => {
   launchQuickGoal("exp_pct", 30, entry.mapId ?? mapId, entry.name);
   switchTab("hud");
 });
-
-challengesActiveList.addEventListener("click", (ev) => {
-  const target = ev.target instanceof Element ? ev.target : null;
-  const rerollBtn = target?.closest("[data-reroll-challenge]");
-  if (rerollBtn) {
-    const id = rerollBtn.getAttribute("data-reroll-challenge");
-    if (!id) return;
-    sprintStore.rerollSlot(id, getEffectiveGuideLevel(), getChallengeMobContext());
-    renderChallenges();
-    return;
-  }
-  const unpinBtn = target?.closest("[data-unpin-challenge]");
-  if (unpinBtn) {
-    const id = unpinBtn.getAttribute("data-unpin-challenge");
-    if (!id) return;
-    sprintStore.unpinChallenge(id);
-    renderChallenges();
-  }
-});
-
-challengesLibraryList.addEventListener("click", (ev) => {
-  const target = ev.target instanceof Element ? ev.target : null;
-  const cfgBtn = target?.closest("[data-config-challenge]");
-  if (cfgBtn) {
-    const id = cfgBtn.getAttribute("data-config-challenge");
-    const lib = sprintStore.getLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
-    const tpl = lib.find((t) => t.id === id);
-    if (tpl) openChallengeConfigDrawer(tpl);
-    return;
-  }
-  const pinBtn = target?.closest("[data-pin-challenge]");
-  if (pinBtn) {
-    const id = pinBtn.getAttribute("data-pin-challenge");
-    if (!id) return;
-    sprintStore.pinChallenge(id, getEffectiveGuideLevel(), getChallengeMobContext());
-    renderChallenges();
-    return;
-  }
-  const unpinBtn = target?.closest("[data-unpin-challenge]");
-  if (unpinBtn) {
-    const id = unpinBtn.getAttribute("data-unpin-challenge");
-    if (!id) return;
-    sprintStore.unpinChallenge(id);
-    renderChallenges();
-  }
-});
-
-// --- Challenges Drag & Drop (Board <-> Library) ---
-let draggedChallenge: { id: string; source: "active" | "library" } | null = null;
-
-viewChallenges.addEventListener("dragstart", (ev) => {
-  const target = ev.target instanceof Element ? ev.target : null;
-  const item = target?.closest("[data-challenge-id][data-drag-source]");
-  if (!item) return;
-  const id = item.getAttribute("data-challenge-id");
-  const src = item.getAttribute("data-drag-source");
-  if (!id || (src !== "active" && src !== "library")) return;
-  draggedChallenge = { id, source: src };
-  item.classList.add("is-dragging");
-  if (ev.dataTransfer) {
-    ev.dataTransfer.effectAllowed = "move";
-    ev.dataTransfer.setData("text/plain", `${src}:${id}`);
-  }
-});
-
-viewChallenges.addEventListener("dragend", () => {
-  draggedChallenge = null;
-  for (const el of viewChallenges.querySelectorAll(".is-dragging, .drag-over")) {
-    el.classList.remove("is-dragging", "drag-over");
-  }
-});
-
-function wireChallengeDropZone(
-  zoneEl: HTMLElement,
-  expectedSource: "active" | "library",
-  onDropId: (id: string) => void
-): void {
-  zoneEl.addEventListener("dragover", (ev) => {
-    if (!draggedChallenge || draggedChallenge.source !== expectedSource) return;
-    ev.preventDefault();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-    zoneEl.classList.add("drag-over");
-  });
-  zoneEl.addEventListener("dragleave", (ev) => {
-    const related = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
-    if (!related || !zoneEl.contains(related)) zoneEl.classList.remove("drag-over");
-  });
-  zoneEl.addEventListener("drop", (ev) => {
-    zoneEl.classList.remove("drag-over");
-    if (!draggedChallenge || draggedChallenge.source !== expectedSource) return;
-    ev.preventDefault();
-    const { id } = draggedChallenge;
-    draggedChallenge = null;
-    onDropId(id);
-    renderChallenges();
-  });
-}
-
-wireChallengeDropZone(challengesActiveZone, "library", (id) => {
-  sprintStore.pinChallenge(id, getEffectiveGuideLevel(), getChallengeMobContext());
-});
-
-wireChallengeDropZone(challengesLibraryZone, "active", (id) => {
-  sprintStore.unpinChallenge(id);
-});
-
-syncChallengesBtn.addEventListener("click", () => {
-  let pace = timelineStore.getPaceProfile();
-  if (!pace.hasData) {
-    const live = sessionModel.computeMeasuredRates();
-    if (live.xph || live.kpm) {
-      pace = {
-        hasData: true,
-        xph: Math.round(live.xph || 0),
-        kpm: Number((live.kpm || 0).toFixed(1)),
-        netMph: Math.round(live.mph || 0),
-        grossMph: Math.round(live.mph || 0),
-        dmgPerMin: 0,
-        sprintsCount: 0,
-      };
-    }
-  }
-  if (!pace.hasData) {
-    toastView.show("No Pace Data Yet", "Grind for at least 30s so MapleSprint can measure your EXP/hr & kills/min.");
-    return;
-  }
-  sprintStore.applyPaceSync(pace, getEffectiveGuideLevel(), getChallengeMobContext());
-  renderChallenges();
-  toastView.show("⚡ Challenges Synced to Your Pace", `Calibrated from ${formatCompact(pace.xph)} EXP/h · ${pace.kpm} kills/m.`);
-});
-
-resetChallengesSyncBtn.addEventListener("click", () => {
-  sprintStore.resetPaceSync(getEffectiveGuideLevel(), getChallengeMobContext());
-  renderChallenges();
-  toastView.show("Defaults Restored", "Challenge library reset to standard Top-20 targets.");
-});
-
-rerollAllChallengesBtn.addEventListener("click", () => {
-  sprintStore.rerollAll(getEffectiveGuideLevel(), getChallengeMobContext());
-  renderChallenges();
-});
-
-clearChallengesBtn.addEventListener("click", () => {
-  sprintStore.clearBoard();
-  renderChallenges();
-});
-
-challengeCategoryFilter.addEventListener("change", renderChallenges);
 
 guideLevelInput.addEventListener("input", renderGuide);
 guideJobSelect.addEventListener("change", renderGuide);
