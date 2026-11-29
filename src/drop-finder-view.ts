@@ -1,6 +1,6 @@
 import type { CombatBuildInput } from "./combat-calc.js";
 import { classifyItemDrop, escapeHtml, formatCompact } from "./constants.js";
-import { buildItemLookupUrls, rankMapsForDrop, type DropHunterStore } from "./drop-hunter.js";
+import { buildItemLookupUrls, matchesItemSearch, rankMapsForDrop, type DropHunterStore } from "./drop-hunter.js";
 import type { MarketPriceEntry } from "./market-source.js";
 import type { CatalogData, SkillRecord } from "./types.js";
 
@@ -17,6 +17,8 @@ interface SearchableItem {
   name: string;
   fmUsual: number;
   npcPrice: number;
+  successRate?: number;
+  searchTerms: string;
 }
 
 export class DropFinderView {
@@ -46,6 +48,8 @@ export class DropFinderView {
         name: it.name,
         fmUsual: m?.usual || 0,
         npcPrice: typeof it.price === "number" && it.price > 0 ? it.price : 0,
+        ...(typeof it.successRate === "number" ? { successRate: it.successRate } : {}),
+        searchTerms: `${it.searchTerms || ""} ${m?.name || ""}`.trim(),
       });
     }
     for (const [idStr, m] of Object.entries(market)) {
@@ -54,8 +58,11 @@ export class DropFinderView {
       const existing = out.get(id);
       if (existing) {
         existing.fmUsual = m.usual || existing.fmUsual;
+        if (m.name && !existing.searchTerms.toLowerCase().includes(m.name.toLowerCase())) {
+          existing.searchTerms = `${existing.searchTerms} ${m.name}`.trim();
+        }
       } else if (m.name) {
-        out.set(id, { id, name: m.name, fmUsual: m.usual || 0, npcPrice: 0 });
+        out.set(id, { id, name: m.name, fmUsual: m.usual || 0, npcPrice: 0, searchTerms: m.name });
       }
     }
     return out;
@@ -75,7 +82,7 @@ export class DropFinderView {
       if (it.name.toLowerCase() === low) return it;
     }
     for (const it of merged.values()) {
-      if (it.name.toLowerCase().includes(low)) return it;
+      if (matchesItemSearch(text, it.id, it.name, it.searchTerms)) return it;
     }
     return null;
   }
@@ -187,9 +194,9 @@ export class DropFinderView {
     let matches: SearchableItem[];
     if (q.length >= 2) {
       matches = merged
-        .filter((it) => it.name.toLowerCase().includes(q) || String(it.id) === q)
+        .filter((it) => matchesItemSearch(q, it.id, it.name, it.searchTerms))
         .sort((a, b) => (b.fmUsual > 0 ? 1 : 0) - (a.fmUsual > 0 ? 1 : 0) || b.fmUsual - a.fmUsual || a.name.length - b.name.length)
-        .slice(0, 8);
+        .slice(0, 10);
     } else {
       // Show top high-value FM items as helpful quick picks when search is empty
       matches = merged
@@ -204,7 +211,7 @@ export class DropFinderView {
     return `<div class="dh-quick-list">${matches
       .map(
         (it) => `<button type="button" class="dh-item-chip ${this.selectedItemId === it.id ? "active" : ""}" data-dh-pick-item="${it.id}">
-          <span>${escapeHtml(it.name)}</span>
+          <span>${escapeHtml(it.name)}${typeof it.successRate === "number" ? ` (${it.successRate}%)` : ""}</span>
           ${it.fmUsual > 0 ? `<span class="dh-fm-tag num">${formatCompact(it.fmUsual)} FM</span>` : ""}
         </button>`
       )
@@ -227,7 +234,7 @@ export class DropFinderView {
     </div>`;
 
     if (selectedItem) {
-      const urls = buildItemLookupUrls(selectedItem.id);
+      const urls = buildItemLookupUrls(selectedItem.id, selectedItem.name);
       const cls = classifyItemDrop(selectedItem.id, selectedItem.fmUsual || selectedItem.npcPrice);
       const kindBadge = cls.isScroll ? "Scroll" : cls.isEquip ? "Equipment" : cls.isOre ? "Ore / Gem" : "Item";
       const mobIds = this.store.getMobIds(selectedItem.id);

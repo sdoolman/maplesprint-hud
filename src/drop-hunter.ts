@@ -34,13 +34,51 @@ export interface DropMapRecommendation {
   estTargetKillsPerHr: number;
 }
 
-export function buildItemLookupUrls(itemId: number): { henesys: string; meowdb: string } {
+export function slugifyItemName(name: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function buildItemLookupUrls(itemId: number, itemName?: string): { henesys: string; meowdb: string } {
   const id = Math.max(1, Math.floor(Number(itemId) || 0));
-  const padded = String(id).padStart(7, "0");
+  const cleanName = String(itemName || "").trim();
+  const slug = cleanName ? slugifyItemName(cleanName) : "";
   return {
-    henesys: `https://henesys.gg/items/${id}`,
-    meowdb: `https://meowdb.com/msclassic/items/${padded}`,
+    henesys: slug ? `https://henesys.gg/items/${slug}` : "https://henesys.gg/items",
+    meowdb: `https://meowdb.com/msclassic/item-db?search=${encodeURIComponent(cleanName || String(id))}`,
   };
+}
+
+const SEARCH_ALIAS_MAP: Readonly<Record<string, string[]>> = Object.freeze({
+  att: ["attack", "att", "wa"],
+  atk: ["attack", "att", "wa"],
+  wa: ["weapon attack", "attack", "att", "wa"],
+  ma: ["magic attack", "ma", "matk"],
+  matk: ["magic attack", "ma", "matk"],
+  gfa: ["gloves attack", "gloves for att"],
+  "60%": ["60%", "60", "intermediate"],
+  "10%": ["10%", "10", "greater"],
+  "100%": ["100%", "100", "lesser"],
+  "70%": ["70%", "70"],
+  "30%": ["30%", "30"],
+  steely: ["steely"],
+});
+
+/** Multi-token MapleStory item search (matches e.g. "gloves att 60%" -> "Gloves Attack Scroll: Intermediate"). */
+export function matchesItemSearch(query: string, itemId: number, name: string, extraTerms = ""): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (String(itemId) === q) return true;
+  const hay = `${name} ${extraTerms}`.toLowerCase();
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.every((tok) => {
+    if (hay.includes(tok)) return true;
+    const alts = SEARCH_ALIAS_MAP[tok] || (tok.endsWith("%") ? SEARCH_ALIAS_MAP[tok] : SEARCH_ALIAS_MAP[`${tok}%`]);
+    return Boolean(alts && alts.some((alt) => hay.includes(alt)));
+  });
 }
 
 /**

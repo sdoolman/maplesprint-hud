@@ -44,6 +44,11 @@ interface RawItemLike {
   name?: string;
   category?: string;
   price?: number | null;
+  equip_slot?: string;
+  stat_type?: string;
+  tier?: string;
+  success_rate?: number;
+  description?: string;
   stats?: { price?: number | null } & ItemStatsRecord;
 }
 
@@ -171,15 +176,39 @@ export function normalizeMonsters(mobsData: unknown, maps: Record<number, MapRec
 
 export function normalizeItems(itemsData: unknown): Record<number, ItemRecord> {
   const items: Record<number, ItemRecord> = {};
-  const data = itemsData as { items?: RawItemLike[] } | Record<string, RawItemLike> | null;
-  if (data && "items" in data && Array.isArray(data.items)) {
-    for (const it of data.items) {
+  const data = itemsData as { items?: RawItemLike[]; scrolls?: RawItemLike[] } | Record<string, RawItemLike> | null;
+  if (data && ("items" in data || "scrolls" in data) && (Array.isArray(data.items) || Array.isArray(data.scrolls))) {
+    const rawItems = Array.isArray(data.items) ? data.items : [];
+    const rawScrolls = Array.isArray(data.scrolls) ? data.scrolls : [];
+    for (const it of rawItems) {
       if (it.id == null) continue;
       items[it.id] = {
         name: it.name || `Item #${it.id}`,
         cat: it.category || "",
         price: it.stats?.price ?? null,
+        ...(it.description ? { searchTerms: it.description.toLowerCase() } : {}),
         ...(it.stats ? { stats: it.stats } : {}),
+      };
+    }
+    for (const sc of rawScrolls) {
+      if (sc.id == null) continue;
+      const rate = typeof sc.success_rate === "number" ? sc.success_rate : undefined;
+      const terms = [
+        sc.name || "",
+        sc.equip_slot || "",
+        sc.stat_type || "",
+        sc.tier || "",
+        rate != null ? `${rate}% ${rate}` : "",
+        sc.description || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      items[sc.id] = {
+        name: sc.name || `Scroll #${sc.id}`,
+        cat: "Scroll",
+        price: sc.price ?? sc.stats?.price ?? null,
+        ...(rate != null ? { successRate: rate } : {}),
+        searchTerms: terms,
       };
     }
     return items;

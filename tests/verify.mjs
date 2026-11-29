@@ -16,7 +16,7 @@ import {
   simulateAgainstMob,
 } from "../web/js/combat-calc.js";
 import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, classifyItemDrop, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, matchesDropFilter, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
-import { DropHunterStore, buildItemLookupUrls, rankMapsForDrop } from "../web/js/drop-hunter.js";
+import { DropHunterStore, buildItemLookupUrls, matchesItemSearch, rankMapsForDrop } from "../web/js/drop-hunter.js";
 import { ENDPOINT_CONFIG, buildWireGuardConfFilename, compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { ICON_SOURCES, getIconSource, isIconSourceId } from "../web/js/icon-source.js";
@@ -1243,10 +1243,37 @@ test("Phase 3 Autonomous Timeline: auto-sprint promotion, quick pot-run grace me
   assert.ok(pace.xph > 0 && pace.kpm > 0);
 });
 
-test("Phase 3 Guided Drop Hunting: Henesys/MeowDB lookup URLs, manual mob tagging persistence, and Build-aware map ranking", () => {
-  const urls = buildItemLookupUrls(2040804);
-  assert.equal(urls.henesys, "https://henesys.gg/items/2040804");
-  assert.equal(urls.meowdb, "https://meowdb.com/msclassic/items/2040804");
+test("Phase 3 Guided Drop Hunting: Henesys/MeowDB lookup URLs, OSMS scrolls ingestion, alias search, manual mob tagging, and Build-aware map ranking", () => {
+  const urls = buildItemLookupUrls(2070005, "Steely Throwing Knives");
+  assert.equal(urls.henesys, "https://henesys.gg/items/steely-throwing-knives");
+  assert.equal(urls.meowdb, "https://meowdb.com/msclassic/item-db?search=Steely%20Throwing%20Knives");
+
+  // OSMS items.json separates scrolls into a top-level `scrolls` array
+  const normalized = normalizeItems({
+    items: [{ id: 2070005, name: "Steely Throwing Knives", category: "Consumable", stats: { price: 10000 } }],
+    scrolls: [
+      {
+        id: 2040801,
+        name: "Gloves Attack Scroll: Intermediate",
+        equip_slot: "Glove",
+        stat_type: "Attack",
+        tier: "Intermediate",
+        success_rate: 60,
+        description: "Improves Weapon Attack on gloves. Success rate: 60%",
+      },
+    ],
+  });
+  assert.equal(normalized[2040801]?.name, "Gloves Attack Scroll: Intermediate");
+  assert.equal(normalized[2040801]?.successRate, 60);
+  assert.equal(
+    matchesItemSearch("Gloves ATT 60%", 2040801, normalized[2040801].name, normalized[2040801].searchTerms),
+    true,
+    "Multi-token alias search must match 'Gloves ATT 60%' to Classic 'Gloves Attack Scroll: Intermediate'"
+  );
+  assert.equal(
+    matchesItemSearch("gfa 60", 2040801, normalized[2040801].name, normalized[2040801].searchTerms),
+    true
+  );
 
   const storage = createMemoryStorage();
   const dh = new DropHunterStore({ storage });

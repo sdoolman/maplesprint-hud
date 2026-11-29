@@ -84,6 +84,8 @@ export interface ItemRecord {
   name: string;
   cat?: string;
   price: number | null;
+  successRate?: number;
+  searchTerms?: string;
   stats?: ItemStatsRecord;
 }
 
