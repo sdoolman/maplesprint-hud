@@ -705,14 +705,18 @@ test("SessionModel (MVC Model): telemetry ingestion, self/party damage, loot NPC
   assert.equal(model.state.damageTaken, 100);
   assert.equal(hpRes.mpDeltaText, "-20 MP");
 
-  // Gear/Hyper Body raising HP above base max_hp must update effective maxHp (never show HP > MaxHP)
+  // Gear/Hyper Body raising HP above base max_hp must update effective maxHp and NOT drop back down when taking damage
   model.applyEvent({ type: "hp_mp", hp: 1750, mp: 260, max_hp: 1500, max_mp: 200, ts: 27_600 }, catalog);
   assert.equal(model.state.maxHp, 1750);
   assert.equal(model.state.maxMp, 260);
-  // When unbuffed again on CC (hp <= base max_hp), maxHp cleanly returns to base
+  // Taking damage (hp drops to 1400 while base max_hp stays 1500) must preserve effective maxHp=1750 (no creeping/dropping)
   model.applyEvent({ type: "hp_mp", hp: 1400, mp: 180, max_hp: 1500, max_mp: 200, ts: 27_700 }, catalog);
-  assert.equal(model.state.maxHp, 1500);
-  assert.equal(model.state.maxMp, 200);
+  assert.equal(model.state.maxHp, 1750);
+  assert.equal(model.state.maxMp, 260);
+  // Deterministic Max HP Increase passive (1000001 Lv.6 = +15% on base 1510 -> 1736) sets exact maxHp immediately
+  model.applyEvent({ type: "char_stats", level: 32, job: 110, max_hp: 1510, max_mp: 677, ts: 27_800 }, catalog);
+  model.applyEvent({ type: "char_build", level: 32, job: 110, str: 121, dex: 51, int: 4, luk: 4, equips: [], skills: { 1000001: 6 }, ts: 27_850 }, catalog);
+  assert.equal(model.state.maxHp, 1736);
 
   // Rolling 5m XPH & level progress
   assert.ok(model.computeRolling5mXph(27_500) > 0);
@@ -970,9 +974,11 @@ test("Phase 2 (R9): Skills normalization, synced char_build ingestion, combat da
             name: "Precise Strikes",
             class_name: "Warrior",
             job: "1st Job",
-            max_level: 20,
+            max_level: 15,
             mechanics: { kind: "passive" },
-            all_level_stats: ["Accuracy +1, Critical Rate +1%"],
+            all_level_stats: Array.from({ length: 15 }, (_, i) =>
+              `Accuracy +${i === 14 ? 20 : 5 + i}, Critical Rate +${i === 14 ? 5 : 1}%`
+            ),
           },
         ],
       },
@@ -1030,7 +1036,8 @@ test("Phase 2 (R9): Skills normalization, synced char_build ingestion, combat da
   assert.equal(input.wa, 55);
   assert.equal(input.masteryLevel, 5);
   assert.equal(input.skillId, 1001001);
-  assert.ok(computeAccuracy(input) >= 55);
+  assert.equal(input.accBonus, 20); // Precise Strikes Lv.15 = +20 ACC from OSMS skills.json
+  assert.equal(computeAccuracy(input), Math.floor(51 * 0.8 + 4 * 0.5) + 20);
 
   const range = computeBaseDamageRange(input);
   assert.ok(range.min > 0 && range.max > range.min);

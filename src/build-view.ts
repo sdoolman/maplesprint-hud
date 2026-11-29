@@ -3,7 +3,9 @@ import {
   attackIntervalForSpeed,
   buildInputFromSnapshot,
   computeAccuracy,
+  computeBaseAccFromStats,
   computeBaseDamageRange,
+  computeUnbuffedAccuracy,
   formatHitsDistributionHtml,
   formatJobLabel,
   isAttackSkill,
@@ -99,9 +101,12 @@ export class BuildViewController {
       this.render();
     });
 
-    const onStatEdit = (): void => {
+    const onStatEdit = (ev: Event): void => {
       this.isOverridden = true;
-      this.readInputsIntoBuild();
+      this.readInputsIntoBuild(ev.target === this.accInput);
+      if (ev.target === this.dexInput || ev.target === this.lukInput) {
+        this.accInput.value = String(computeUnbuffedAccuracy(this.build));
+      }
       this.render();
     };
     for (const el of [
@@ -213,12 +218,12 @@ export class BuildViewController {
     this.lukInput.value = String(this.build.luk);
     this.waInput.value = String(this.build.wa);
     this.maInput.value = String(this.build.ma);
-    this.accInput.value = String(this.build.accBonus);
+    this.accInput.value = String(computeUnbuffedAccuracy(this.build));
     this.critInput.value = String(this.build.critRate);
     this.skillLvInput.value = String(this.build.skillLevel);
   }
 
-  private readInputsIntoBuild(): void {
+  private readInputsIntoBuild(accEditedDirectly = false): void {
     this.build.level = Math.max(1, Math.min(200, Math.round(Number(this.levelInput.value) || 1)));
     this.build.str = Math.max(4, Math.min(9999, Math.round(Number(this.strInput.value) || 4)));
     this.build.dex = Math.max(4, Math.min(9999, Math.round(Number(this.dexInput.value) || 4)));
@@ -226,7 +231,11 @@ export class BuildViewController {
     this.build.luk = Math.max(4, Math.min(9999, Math.round(Number(this.lukInput.value) || 4)));
     this.build.wa = Math.max(0, Math.min(999, Math.round(Number(this.waInput.value) || 0)));
     this.build.ma = Math.max(0, Math.min(999, Math.round(Number(this.maInput.value) || 0)));
-    this.build.accBonus = Math.max(0, Math.min(999, Math.round(Number(this.accInput.value) || 0)));
+    if (accEditedDirectly) {
+      const desiredTotal = Math.max(0, Math.min(999, Math.round(Number(this.accInput.value) || 0)));
+      const statBase = computeBaseAccFromStats(this.build.dex, this.build.luk, this.build.job);
+      this.build.accBonus = desiredTotal - statBase;
+    }
     this.build.critRate = Math.max(0, Math.min(100, Math.round(Number(this.critInput.value) || 0)));
     this.build.skillLevel = Math.max(1, Math.min(30, Math.round(Number(this.skillLvInput.value) || 1)));
   }

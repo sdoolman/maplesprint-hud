@@ -365,16 +365,19 @@ export function buildInputFromSnapshot(
     if (!lv || lv <= 0) continue;
     const sk = skills[sid];
     const name = sk?.name || "";
+    const statLine = sk?.allLevelStats?.[Math.min(lv - 1, Math.max(0, (sk.allLevelStats?.length ?? 1) - 1))] || "";
     if (/mastery/i.test(name)) {
       masteryLevel = Math.max(masteryLevel, lv);
-      if (/sword|axe|bow|claw|dagger/i.test(name)) passiveAcc += Math.min(20, lv * 2);
     }
-    if (sid === 1000002 || /precise strikes|nimble body/i.test(name)) {
-      passiveAcc += lv;
-      if (sid === 1000002) passiveCrit += Math.round((lv / 20) * 5);
-    }
-    if (/critical/i.test(name) && sk?.kind === "passive") {
-      passiveCrit += Math.min(20, lv);
+    if (sk?.kind === "passive" || sid === 1000002 || sid === 4000000) {
+      const accMatch = statLine.match(/Accuracy\s*\+(\d+)/i);
+      if (accMatch) passiveAcc += Number(accMatch[1]) || 0;
+      else if (sid === 1000002) passiveAcc += lv >= 15 ? 20 : 4 + lv;
+      else if (sid === 4000000) passiveAcc += lv;
+
+      const critMatch = statLine.match(/Critical Rate\s*\+(\d+)%/i);
+      if (critMatch) passiveCrit += Number(critMatch[1]) || 0;
+      else if (sid === 1000002) passiveCrit += Math.min(5, Math.ceil(lv / 3));
     }
     if (sk && isAttackSkill(sk)) {
       const parsed = parseSkillEffect(sk, lv);
@@ -417,8 +420,20 @@ export function buildInputFromSnapshot(
   };
 }
 
+export function computeBaseAccFromStats(dex: number, luk: number, job: number): number {
+  const isMage = job >= 200 && job < 300;
+  const isBowOrThief = job >= 300 && job < 500;
+  const dexMult = isBowOrThief ? 0.6 : 0.8;
+  const lukMult = isMage ? 0.3 : 0.5;
+  return Math.max(0, Math.floor(dex * dexMult + luk * lukMult));
+}
+
+export function computeUnbuffedAccuracy(build: Pick<CombatBuildInput, "dex" | "luk" | "job" | "accBonus">): number {
+  return Math.max(0, computeBaseAccFromStats(build.dex, build.luk, build.job) + build.accBonus);
+}
+
 export function computeAccuracy(build: CombatBuildInput): number {
-  const baseAcc = Math.floor(build.dex * 0.8 + build.luk * 0.5) + build.accBonus;
+  const baseAcc = computeUnbuffedAccuracy(build);
   const buffAcc = (build.buffs.att_pill ? 10 : 0) + (build.buffs.bless ? 20 : 0);
   return Math.max(0, baseAcc + buffAcc);
 }

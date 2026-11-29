@@ -133,6 +133,10 @@ interface PersistedLiveSnapshot {
   mp: number | null;
   maxHp: number | null;
   maxMp: number | null;
+  baseMaxHp?: number | null;
+  baseMaxMp?: number | null;
+  observedMaxHp?: number | null;
+  observedMaxMp?: number | null;
   damageTaken: number;
   damageDealt: number;
   mapId: number | null;
@@ -163,6 +167,10 @@ export class SessionModel {
   private readonly defaultWgPort: number;
   private pendingKillMobId: number | null = null;
   private pendingKillTs: number | null = null;
+  private baseMaxHp: number | null = null;
+  private baseMaxMp: number | null = null;
+  private observedMaxHp: number | null = null;
+  private observedMaxMp: number | null = null;
 
   constructor(opts: SessionModelOptions = {}) {
     this.storage = opts.storage ?? null;
@@ -213,6 +221,13 @@ export class SessionModel {
     this.state.mp = snap.mp ?? null;
     this.state.maxHp = snap.maxHp ?? null;
     this.state.maxMp = snap.maxMp ?? null;
+    this.baseMaxHp = snap.baseMaxHp ?? snap.maxHp ?? null;
+    this.baseMaxMp = snap.baseMaxMp ?? snap.maxMp ?? null;
+    this.observedMaxHp = snap.observedMaxHp ?? null;
+    this.observedMaxMp = snap.observedMaxMp ?? null;
+    if (snap.charBuild && typeof snap.charBuild === "object") {
+      this.state.charBuild = snap.charBuild;
+    }
     this.syncEffectiveVitalsMax();
     this.state.damageTaken = Number(snap.damageTaken) || 0;
     this.state.damageDealt = Number(snap.damageDealt) || 0;
@@ -222,9 +237,6 @@ export class SessionModel {
     if (snap.currentSplitStartedTs != null) {
       this.state.currentSplit =
         this.state.mapSplits.find((s) => s.started_ts === snap.currentSplitStartedTs) ?? null;
-    }
-    if (snap.charBuild && typeof snap.charBuild === "object") {
-      this.state.charBuild = snap.charBuild;
     }
   }
 
@@ -254,6 +266,10 @@ export class SessionModel {
       mp: this.state.mp,
       maxHp: this.state.maxHp,
       maxMp: this.state.maxMp,
+      baseMaxHp: this.baseMaxHp,
+      baseMaxMp: this.baseMaxMp,
+      observedMaxHp: this.observedMaxHp,
+      observedMaxMp: this.observedMaxMp,
       damageTaken: this.state.damageTaken,
       damageDealt: this.state.damageDealt,
       mapId: this.state.mapId,
@@ -269,17 +285,66 @@ export class SessionModel {
     saveJson(this.storage, this.keys.splits, this.state.mapSplits.slice(0, SESSION_CONFIG.maxSplits));
   }
 
-  /** Keeps displayed Max HP/MP >= observed HP/MP when gear bonuses or Hyper Body exceed base stats. */
+  /**
+   * Computes deterministic Effective Max HP/MP from base MaxHP/MaxMP + equipped gear + OSMS passive
+   * Max HP/MP Increase skills (1000001 / 2000001), while preserving a high-water mark when active
+   * buffs (e.g. Hyper Body) raise HP above unbuffed max — so Max HP never drops or creeps on damage ticks.
+   */
+  private updateBaseVitalsMax(rawMaxHp?: number | null, rawMaxMp?: number | null): void {
+    if (typeof rawMaxHp === "number" && rawMaxHp >= 1 && rawMaxHp <= 30_000) {
+      if (this.baseMaxHp !== null && rawMaxHp !== this.baseMaxHp) {
+        this.observedMaxHp = null;
+      }
+      this.baseMaxHp = rawMaxHp;
+    }
+    if (typeof rawMaxMp === "number" && rawMaxMp >= 1 && rawMaxMp <= 30_000) {
+      if (this.baseMaxMp !== null && rawMaxMp !== this.baseMaxMp) {
+        this.observedMaxMp = null;
+      }
+      this.baseMaxMp = rawMaxMp;
+    }
+  }
+
   private syncEffectiveVitalsMax(): void {
+    const build = this.state.charBuild;
+    let gearHp = 0;
+    let gearMp = 0;
+    let hpPct = 0;
+    let mpPct = 0;
+    if (build) {
+      for (const eq of build.equips || []) {
+        gearHp += Number(eq.max_hp) || 0;
+        gearMp += Number(eq.max_mp) || 0;
+      }
+      const hpIncLv = Number(build.skills?.[1000001]) || 0;
+      if (hpIncLv > 0) hpPct = hpIncLv >= 15 ? 25 : 9 + hpIncLv;
+      const mpIncLv = Number(build.skills?.[2000001]) || 0;
+      if (mpIncLv > 0) mpPct = mpIncLv >= 15 ? 25 : 9 + mpIncLv;
+    }
+
     if (this.state.hp !== null && this.state.hp > 0 && this.state.hp <= 30_000) {
-      if (this.state.maxHp === null || this.state.hp > this.state.maxHp) {
-        this.state.maxHp = this.state.hp;
+      if (this.observedMaxHp === null || this.state.hp > this.observedMaxHp) {
+        this.observedMaxHp = this.state.hp;
       }
     }
     if (this.state.mp !== null && this.state.mp > 0 && this.state.mp <= 30_000) {
-      if (this.state.maxMp === null || this.state.mp > this.state.maxMp) {
-        this.state.maxMp = this.state.mp;
+      if (this.observedMaxMp === null || this.state.mp > this.observedMaxMp) {
+        this.observedMaxMp = this.state.mp;
       }
+    }
+
+    if (this.baseMaxHp !== null) {
+      const calcMaxHp = Math.floor((this.baseMaxHp + gearHp) * (1 + hpPct / 100));
+      this.state.maxHp = Math.max(calcMaxHp, this.observedMaxHp ?? 0);
+    } else if (this.observedMaxHp !== null) {
+      this.state.maxHp = Math.max(this.state.maxHp ?? 0, this.observedMaxHp);
+    }
+
+    if (this.baseMaxMp !== null) {
+      const calcMaxMp = Math.floor((this.baseMaxMp + gearMp) * (1 + mpPct / 100));
+      this.state.maxMp = Math.max(calcMaxMp, this.observedMaxMp ?? 0);
+    } else if (this.observedMaxMp !== null) {
+      this.state.maxMp = Math.max(this.state.maxMp ?? 0, this.observedMaxMp);
     }
   }
 
@@ -508,6 +573,10 @@ export class SessionModel {
 
   public hardReset(): void {
     this.clearPendingKill();
+    this.baseMaxHp = null;
+    this.baseMaxMp = null;
+    this.observedMaxHp = null;
+    this.observedMaxMp = null;
     const preservedCosts = { ...this.state.customItemCosts };
     Object.assign(
       this.state,
@@ -523,8 +592,7 @@ export class SessionModel {
   ): { levelChanged: boolean; jobChanged: boolean; splitsMerged: boolean } {
     if (d.hp != null) this.state.hp = d.hp;
     if (d.mp != null) this.state.mp = d.mp;
-    if (d.max_hp) this.state.maxHp = d.max_hp;
-    if (d.max_mp) this.state.maxMp = d.max_mp;
+    this.updateBaseVitalsMax(d.max_hp, d.max_mp);
     this.syncEffectiveVitalsMax();
     if (d.map_id != null) this.state.mapId = d.map_id;
     if (d.channel != null) this.state.ch = d.channel;
@@ -649,8 +717,7 @@ export class SessionModel {
         const prog = this.setCharacterProgression(ev.level, ev.job);
         levelChanged = prog.levelChanged;
         jobChanged = prog.jobChanged;
-        if (ev.max_hp) this.state.maxHp = ev.max_hp;
-        if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        this.updateBaseVitalsMax(ev.max_hp, ev.max_mp);
         this.syncEffectiveVitalsMax();
         if (typeof ev.total_exp === "number" && ev.total_exp >= 0) this.state.totalExp = ev.total_exp;
         break;
@@ -660,8 +727,7 @@ export class SessionModel {
         this.state.events++;
         if (ev.hp != null) this.state.hp = ev.hp;
         if (ev.mp != null) this.state.mp = ev.mp;
-        if (ev.max_hp) this.state.maxHp = ev.max_hp;
-        if (ev.max_mp) this.state.maxMp = ev.max_mp;
+        this.updateBaseVitalsMax(ev.max_hp, ev.max_mp);
         this.syncEffectiveVitalsMax();
         if (ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0)) {
           this.recordActiveTime(evTs);
@@ -771,6 +837,7 @@ export class SessionModel {
           equips: Array.isArray(ev.equips) ? ev.equips.map((e) => ({ ...e })) : [],
           skills: ev.skills && typeof ev.skills === "object" ? { ...ev.skills } : {},
         };
+        this.syncEffectiveVitalsMax();
         buildUpdated = true;
         break;
       }
