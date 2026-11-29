@@ -2,7 +2,7 @@
 
 # ⚡ MapleSprint HUD
 
-**Real-time EXP/hr, Level ETA, Best Maps Guide, and Loot on your phone or second screen**  
+**Real-time EXP/hr, Studio Sprint Timeline, Drop Hunter, Build Simulator, and Vault Portfolio for MapleStory Classic World**  
 *Zero drivers · Zero OCR · Safe single-IP tunnel · Open-source local relay · Pluggable codec*
 
 [![Live HUD](https://img.shields.io/badge/Live_HUD-Open_App-2ea44f?style=for-the-badge&logo=githubpages&logoColor=white)](https://sdoolman.github.io/maplesprint-hud/)
@@ -16,7 +16,7 @@
 
 ## ✨ How It Works
 
-Your game traffic stays clean on your own residential IP through WireGuard, while a slim, 100% open-source local relay mirrors a read-only copy to your browser HUD:
+Your game traffic stays on your own residential IP through WireGuard, while a slim, 100% open-source local relay mirrors a read-only copy to your browser HUD:
 
 ```text
   🎮 Gaming PC ──(WireGuard)──▶ 🌐 Local Endpoint ──▶ 🍁 Game Servers
@@ -27,7 +27,7 @@ Your game traffic stays clean on your own residential IP through WireGuard, whil
 ```
 
 - **Nothing touches the game:** No memory reading, no screen capture, no window hooks, and no custom kernel drivers on your PC.
-- **100% Open-Source & Slim Relay:** The local endpoint executable only relays raw TCP segments over localhost (`127.0.0.1:8080`) with zero UAC or Windows Firewall popups.
+- **100% Open-Source & Slim Relay:** The local endpoint executable only relays raw TCP segments over localhost (`127.0.0.1:47821`, configurable via `--http`) with ephemeral RAM-only WireGuard keys and zero UAC or Windows Firewall popups.
 - **Browser-Independent Game Stability:** Closing or refreshing the HUD tab never interrupts or lags your game connection.
 
 ---
@@ -39,13 +39,14 @@ Download **`maplesprint-endpoint-windows-amd64.zip`** from [**Releases**](https:
 
 - Launches silently in the **Windows System Tray** (bottom-right taskbar icon) with zero console windows.
 - Automatically opens [**sdoolman.github.io/maplesprint-hud**](https://sdoolman.github.io/maplesprint-hud/) in your browser (right-click the tray icon for **Open HUD**, **Open Relay Log**, or **Quit**).
+- If port `47821` is occupied, start the relay with `--http 127.0.0.1:<port>` and update the Local Endpoint URL in **`⚙ Setup`**.
 
 ---
 
 ### 2️⃣ Connect WireGuard (Windows)
-1. Open [**sdoolman.github.io/maplesprint-hud**](https://sdoolman.github.io/maplesprint-hud/) and open the **`⚙ Setup`** tab.
-2. Click **`⬇ MapleSprint.conf`** to download your split-tunnel configuration.
-3. Import `MapleSprint.conf` in [**WireGuard for Windows**](https://www.wireguard.com/install/) and click **Activate**.
+1. Open [**sdoolman.github.io/maplesprint-hud**](https://sdoolman.github.io/maplesprint-hud/) and open **`⚙ Setup`**.
+2. Click **`⬇ WireGuard .conf`** to download a unique split-tunnel config (`ms_HHMMSS.conf`, WireGuard-legal name so repeat downloads never collide).
+3. Import the `.conf` file in [**WireGuard for Windows**](https://www.wireguard.com/install/) and click **Activate**.
 
 <details>
 <summary>📄 Example Windows WireGuard split-tunnel config</summary>
@@ -66,12 +67,28 @@ PersistentKeepalive = 25
 
 ---
 
-### 3️⃣ Track Your Grind Live
-With [**sdoolman.github.io/maplesprint-hud**](https://sdoolman.github.io/maplesprint-hud/) open in your browser:
-- **⚡ Live HUD:** Real-time **Session `EXP / HR`**, **5-Minute Rolling `EXP / HR`**, **15s Idle Auto-Pause** (`ACTIVE` / `PAUSED`), **Level Progress `%` & `ETA`**, **Death EXP Loss**, **HP/MP**, and **Net Loot Value** (Mesos + NPC sell prices).
-- **⧉ Mini Overlay:** Click **`⧉ Mini`** in the top bar to pop out an always-on-top Picture-in-Picture mini window while playing.
-- **🗺️ Best Maps:** Filter hunting grounds by your **Character Level (`1–200`)** and **Class/Job** (`Warrior`, `I/L & F/P Magician`, `Cleric / Priest`, `Bowman`, `Thief`), ranked alongside your own **Recorded `EXP / HR`**.
-- **📜 Map Log:** Automatic per-map farming splits table (Active Time, EXP Gained, `EXP / HR`, Kills, Mesos, Drops) with 1-click JSON export.
+### 3️⃣ Features Overview
+
+- **⚡ Live HUD:**
+  - Real-time **Session `EXP / HR`**, **5-Minute Rolling `EXP / HR`**, **15s Idle Auto-Pause** (`ACTIVE` / `PAUSED`), **Level Progress `%` & `ETA`**, **Kills / Min**, **HP/MP**, **Consumables Spend** (inline custom unit cost editor), and an explicit **3-part Net Balance** (`Mesos +X · Drops +Y · Supplies -Z` with optional Cozy Markets FM pricing).
+  - **Inline `🎯 Set Goal` Popover** and top-bar **`✂ Split Sprint`** to cut a clean sprint boundary without losing connection or character state.
+  - **⧉ Mini Overlay:** Pop out an always-on-top Picture-in-Picture mini HUD while grinding.
+  - **Live Feed** with category filters (`All`, `EXP`, `Kills`, `Drops`, `Mesos`, `Milestones`).
+
+- **📈 Sprints & Timeline:**
+  - **Autonomous Sprint Detection** with configurable **`⚙ Auto-Sprint Rules`** (`Min Active Mins`, `Min Kills`, `Idle Close Mins`, `Return Grace Secs`) that automatically absorb quick town pot-runs.
+  - **Studio Swimlane Timeline** with inline SVG `EXP / HR` sparklines, contextual **Inspector Bar** (`⇄ Merge Next`, `✂ Split`, `✕ Exclude`, `↺ Reset Edits`), **Computed Sprints** & **By Map Rollup** tables, and CSV export.
+
+- **🏆 Challenges:**
+  - **Top 20 Configurable Challenges** across `EXP`, `Combat`, `Economy`, `Loot`, `Pace`, `Exploration`, and `Consistency` — drag-and-drop between Library and Active Board (up to 10 active).
+  - Customize **Any Monster**, **Specific Item / Scroll**, **Drop Category** (`Equipment`, `Scrolls`, `Ores & Gems`, `Valuable Drops`, `All Drops`), or numeric targets/caps, plus **`⚡ Sync to My Pace`** to calibrate targets to your measured Timeline speed.
+
+- **🧭 Planner & Vault:**
+  - **🗺️ Map & Drop Finder:**
+    - **⚡ Leveling (EXP):** Transparent 0–100 map scoring (`±4 Lv` fit, inverse `HP/EXP` efficiency, spatial mob density, elemental/class synergy) alongside your recorded Timeline `EXP / HR`.
+    - **🎁 Drop Hunting:** Multi-token & MapleStory alias item search (e.g. `Gloves ATT 60%`, `gfa 60`, `Steely`) across OSMS items/scrolls + Cozy Markets, live FM price badge, 1-click **Henesys.gg ↗** & **MeowDB ↗** lookups, saved dropping monster tags, and map rankings powered by your synced **Build & Combat** TTK & Hit %.
+  - **⚔ Build & Combat:** Auto-synced stats, equipped gear, and learned skills with What-If stat/buff overrides, exact Classic World accuracy, hits-to-kill distribution, and monster comparison table.
+  - **💼 Portfolio:** Track bank/vault holdings with opt-in **Record Bank Transfer** auto-capture, inline Avg Cost / FM Price editing, 30-day market sparklines (via **Cozy Markets**), and allocation donut chart.
 
 ---
 
@@ -79,9 +96,10 @@ With [**sdoolman.github.io/maplesprint-hud**](https://sdoolman.github.io/maplesp
 
 You own your local network data. `maplesprint-endpoint` and the HUD are intentionally decoupled from any proprietary packet parser:
 
-- **How the Official HUD Ships `codec.mjs`:** On the hosted GitHub Pages app ([`sdoolman.github.io/maplesprint-hud`](https://sdoolman.github.io/maplesprint-hud/)), the pre-built `codec.mjs` release artifact is pulled automatically during the GitHub Actions Pages deployment (`ci.yml`) so built codec bundles are never tracked in git.
-- **Use Your Own Custom Codec (`?codec=`):** Want to experiment with your own packet decoder, support a custom server, or emit custom events? Pass any ES module URL via `?codec=http://127.0.0.1:3000/my-codec.mjs` (or drop a `codec.mjs` file alongside `index.html`).
-- **Consume the Local Stream Directly:** Any local script or third-party overlay can connect to `ws://127.0.0.1:8080/ws` to read raw TCP segments (`{ "type": "raw_chunk", "flow", "seq", "sport", "data" }`).
+- **Game Data & Market Prices:** Static Classic World game metadata is loaded from [OSMS Data Explorer](https://osmsdataexplorer.com) (`maps`, `monsters`, `items` + `scrolls`, `skills`). Optional Free Market prices are provided by [Cozy Markets](https://cozy.markets) (`Windia` / `Zenith`, opt-in in **`⚙ Setup`**).
+- **How the Hosted HUD Ships `codec.mjs`:** On GitHub Pages ([`sdoolman.github.io/maplesprint-hud`](https://sdoolman.github.io/maplesprint-hud/)), the pre-built `codec.mjs` artifact is pulled automatically during the GitHub Actions Pages deployment (`ci.yml`) so codec bundles are never tracked in git.
+- **Use Your Own Custom Codec (`?codec=`):** Pass any ES module URL via `?codec=http://127.0.0.1:3000/my-codec.mjs` (or drop a `codec.mjs` file alongside `web/index.html`).
+- **Consume the Local Stream Directly:** Any local script or third-party overlay can connect to `ws://127.0.0.1:47821/ws` to read raw TCP segments (`{ "type": "raw_chunk", "flow", "seq", "sport", "data" }`).
 
 <details>
 <summary>🔌 Custom Codec ES Module Interface (<code>MapleDecoder</code>)</summary>
@@ -107,12 +125,26 @@ export class MapleDecoder {
 
 ---
 
+## 🧑‍💻 Local Development
+
+All HUD source code is strict TypeScript in `src/` (compiled to gitignored `web/js/`):
+
+```bash
+npm install
+npm test          # strict tsc build + 31 Node unit tests
+cd relay && go test ./...
+```
+
+Serve `web/` locally with any static server (e.g. `python -m http.server 4173 --directory web`).
+
+---
+
 ## 🛠️ Troubleshooting
 
 | Problem | Quick Fix |
 |---|---|
-| **Endpoint shows `Offline` in dashboard** | Make sure `maplesprint-endpoint-windows-amd64.exe` is running and the URL is set to `http://127.0.0.1:8080` |
-| **WireGuard tunnel shows `Waiting (:51820)`** | Make sure `MapleSprint.conf` is **Activated** in WireGuard for Windows and you are logged into a game channel |
+| **Endpoint shows `Offline` in dashboard** | Make sure `maplesprint-endpoint-windows-amd64.exe` (`v1.3.0+`) is running and Setup URL is `http://127.0.0.1:47821` |
+| **WireGuard tunnel shows `Waiting (:51820)`** | Import the downloaded `ms_HHMMSS.conf` in WireGuard for Windows, click **Activate**, then change map or channel once in-game |
 | **Mini overlay doesn't float on top** | Use Chrome or Edge (which support the W3C Document Picture-in-Picture API) |
 
 ---
