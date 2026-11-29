@@ -1,7 +1,66 @@
+import type { DropFilterKind } from "./types.js";
+
 export const DEFAULT_DB = "https://osmsdataexplorer.com/data/current/";
 export const AUTO_PAUSE_IDLE_MS = 15_000;
 export const ROLLING_WINDOW_MS = 5 * 60 * 1000;
 export const MAX_CLASSIC_LEVEL = 100;
+export const DEFAULT_VALUABLE_DROP_MIN = 25_000;
+
+export interface DropClassification {
+  isEquip: boolean;
+  isScroll: boolean;
+  isOre: boolean;
+  isValuable: boolean;
+}
+
+/**
+ * Deterministic Classic MapleStory item-ID classification (zero hardcoded item lists).
+ * - Equipment: 1,000,000 .. 1,999,999
+ * - Scrolls:   2,040,000 .. 2,049,999
+ * - Ores/Gems: 4,010,000 .. 4,029,999
+ */
+export function classifyItemDrop(
+  itemId: number,
+  unitValue = 0,
+  minValuable = DEFAULT_VALUABLE_DROP_MIN
+): DropClassification {
+  const id = Math.floor(Number(itemId) || 0);
+  return {
+    isEquip: id >= 1_000_000 && id < 2_000_000,
+    isScroll: id >= 2_040_000 && id < 2_050_000,
+    isOre: id >= 4_010_000 && id < 4_030_000,
+    isValuable: unitValue >= Math.max(1, minValuable),
+  };
+}
+
+export function matchesDropFilter(
+  itemId: number,
+  filter: DropFilterKind,
+  unitValue = 0,
+  minValuable = DEFAULT_VALUABLE_DROP_MIN
+): boolean {
+  const c = classifyItemDrop(itemId, unitValue, minValuable);
+  switch (filter) {
+    case "equips":
+      return c.isEquip;
+    case "scrolls":
+      return c.isScroll;
+    case "ores":
+      return c.isOre;
+    case "valuable":
+      return c.isValuable;
+    case "all":
+      return true;
+  }
+}
+
+export const DROP_FILTER_LABELS: Readonly<Record<DropFilterKind, string>> = Object.freeze({
+  equips: "Equipment",
+  scrolls: "Scrolls",
+  ores: "Ores & Gems",
+  valuable: "Valuable Drops",
+  all: "All Drops",
+});
 
 /**
  * Resolves effective unit cost for a consumable with zero hardcoded shop tables:
@@ -23,9 +82,9 @@ export function resolveConsumableUnitCost(
 
 /**
  * Verified MapleStory Classic World EXP-to-next-level table (Levels 1 -> 100).
- * Entry index N holds the EXP required to advance from level N to N+1.
+ * Hydrated from `./data/classic-tables.json` in browser runtime; bundled fallback keeps Node tests offline-ready.
  */
-export const CLASSIC_EXP_TABLE: readonly number[] = Object.freeze([
+export const CLASSIC_EXP_TABLE: number[] = [
   0,
   15, 34, 57, 92, 135, 372, 560, 840, 1242, 1716,
   2360, 3216, 4200, 5460, 7050, 8840, 11040, 13716, 16680, 20216,
@@ -37,10 +96,10 @@ export const CLASSIC_EXP_TABLE: readonly number[] = Object.freeze([
   2175973, 2295216, 2420993, 2553663, 2693603, 2841212, 2996910, 3161140, 3334370, 3517093,
   3709829, 3913127, 4127566, 4353756, 4592341, 4844001, 5109452, 5389449, 5684790, 11938059,
   25069923, 52646838, 110558359, 232172553, 487562361, 1023880958, 2150150011, 4515315023, 9482161548,
-]);
+];
 
 /** Classic Explorer classes present in MapleStory Classic World. */
-export const JOB_NAMES: Readonly<Record<number, string>> = Object.freeze({
+export const JOB_NAMES: Record<number, string> = {
   0: "Beginner",
   100: "Swordman", 110: "Fighter", 111: "Crusader", 112: "Hero",
   120: "Page", 121: "White Knight", 122: "Paladin",
@@ -52,7 +111,29 @@ export const JOB_NAMES: Readonly<Record<number, string>> = Object.freeze({
   320: "Crossbowman", 321: "Sniper", 322: "Marksman",
   400: "Rogue", 410: "Assassin", 411: "Hermit", 412: "Night Lord",
   420: "Bandit", 421: "Chief Bandit", 422: "Shadower",
-});
+};
+
+/** Optional browser-time hydration from static `data/classic-tables.json`. */
+export async function loadClassicTables(url = "./data/classic-tables.json"): Promise<boolean> {
+  if (typeof fetch !== "function") return false;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return false;
+    const data = (await res.json()) as { expTable?: number[]; jobs?: Record<string, string> };
+    if (Array.isArray(data.expTable) && data.expTable.length >= 90) {
+      CLASSIC_EXP_TABLE.splice(0, CLASSIC_EXP_TABLE.length, ...data.expTable.map((n) => Number(n) || 0));
+    }
+    if (data.jobs && typeof data.jobs === "object") {
+      for (const [k, v] of Object.entries(data.jobs)) {
+        const id = Number(k);
+        if (Number.isFinite(id) && typeof v === "string" && v) JOB_NAMES[id] = v;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Minimum Classic World character level required for a given Explorer job ID. */
 export function minLevelForJob(jobId: number): number {

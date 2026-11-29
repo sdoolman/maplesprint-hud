@@ -15,7 +15,7 @@ export interface StorageLike {
 
 export type TabRoute = "hud" | "challenges" | "history" | "planner" | "setup";
 
-export type PlannerSubTab = "sessions" | "guide" | "build" | "portfolio";
+export type PlannerSubTab = "guide" | "build" | "portfolio";
 
 export type FeedCategory = "all" | "general" | "exp" | "kills" | "drops" | "mesos" | "challenges";
 
@@ -220,12 +220,20 @@ export interface SessionState {
   lastMobId: number | null;
   mesos: number;
   npcLootValue: number;
+  fmLootValue?: number;
   consumablesUsed: number;
   consumedByItem: Record<number, number>;
   lastUsedItemId: number | null;
   customItemCosts: Record<number, number>;
   drops: number;
   dropsByItem: Record<number, number>;
+  equipsLooted?: number;
+  scrollsLooted?: number;
+  oresLooted?: number;
+  valuableDropsLooted?: number;
+  maxSingleDropValue?: number;
+  levelsGained?: number;
+  deaths?: number;
   lastItemId: number | null;
   hp: number | null;
   mp: number | null;
@@ -424,8 +432,9 @@ export interface SprintHistoryEntry {
   completedAt: number;
 }
 
-// --- Discriminated Union: Challenges ---
-export type ChallengeCategory = "EXP" | "Combat" | "Economy" | "Loot" | "Exploration" | "Consistency" | "Special";
+// --- Discriminated Union: Challenges (Top 20 Configurable Suite) ---
+export type ChallengeCategory = "EXP" | "Combat" | "Economy" | "Loot" | "Pace" | "Exploration" | "Consistency" | "Special";
+export type DropFilterKind = "equips" | "scrolls" | "ores" | "valuable" | "all";
 
 interface ChallengeBase {
   id: string;
@@ -433,11 +442,32 @@ interface ChallengeBase {
   title: string;
   target: number;
   unit: string;
+  configurable?: boolean;
+  syncable?: boolean;
 }
 
 export type ChallengeTemplate =
-  | (ChallengeBase & { metric: "exp" | "kills" | "mesos" | "drops" | "maps" | "active_mins" | "weekly_sprints" })
-  | (ChallengeBase & { metric: "mob_kills"; mobId: number })
+  | (ChallengeBase & {
+      metric:
+        | "exp"
+        | "level_up"
+        | "kills"
+        | "mesos"
+        | "mesos_net"
+        | "drops"
+        | "maps"
+        | "active_mins"
+        | "weekly_sprints"
+        | "jackpot";
+      pctTarget?: number;
+    })
+  | (ChallengeBase & { metric: "mob_kills"; mobId: number; mobName?: string })
+  | (ChallengeBase & { metric: "specific_item"; itemId: number; itemName?: string })
+  | (ChallengeBase & { metric: "drop_category"; dropFilter: DropFilterKind; minValue?: number })
+  | (ChallengeBase & { metric: "untouchable"; damageCap: number })
+  | (ChallengeBase & { metric: "frugal"; potionCap: number; pctTarget?: number })
+  | (ChallengeBase & { metric: "pace_xph"; minXph: number })
+  | (ChallengeBase & { metric: "pace_kpm"; minKpm: number })
   | (ChallengeBase & { metric: "kills_and_drops"; secondaryTarget: number });
 
 export type ActiveChallenge = ChallengeTemplate & {
@@ -445,6 +475,7 @@ export type ActiveChallenge = ChallengeTemplate & {
   secondaryProgress: number;
   completed: boolean;
   completedAt: number | null;
+  failed?: boolean;
   visitedMaps: number[];
 };
 

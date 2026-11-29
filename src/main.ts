@@ -3,18 +3,26 @@ import { fetchCatalog } from "./catalog.js";
 import { CodecLoader } from "./codec-loader.js";
 import {
   AUTO_PAUSE_IDLE_MS,
+  CLASSIC_EXP_TABLE,
   DEFAULT_DB,
+  DEFAULT_VALUABLE_DROP_MIN,
+  DROP_FILTER_LABELS,
   JOB_NAMES,
   MAX_CLASSIC_LEVEL,
   base64ToBytes,
+  escapeHtml,
   formatCompact,
   formatDuration,
+  loadClassicTables,
   resolveConsumableUnitCost,
 } from "./constants.js";
 import { getEl } from "./dom.js";
+import { DropFinderView } from "./drop-finder-view.js";
+import { DropHunterStore } from "./drop-hunter.js";
 import {
   ENDPOINT_CONFIG,
   EndpointClient,
+  buildWireGuardConfFilename,
   compareSemver,
   fetchLatestRelayVersion,
   fetchWireGuardConf,
@@ -23,7 +31,7 @@ import {
   type EndpointProbeResult,
 } from "./endpoint.js";
 import { FeedView, ToastView } from "./feed-view.js";
-import { recordedRateForMap, renderGuideHtml, renderSplitsHtml } from "./guide.js";
+import { renderGuideHtml } from "./guide.js";
 import { createItemIconImg, getIconSource, type IconSourceId } from "./icon-source.js";
 import {
   createEmptyMarketCatalog,
@@ -38,24 +46,22 @@ import { PortfolioViewController } from "./portfolio-view.js";
 import { SessionModel } from "./session-model.js";
 import {
   SPRINT_CONFIG,
-  SPRINT_TEMPLATES,
   SprintStore,
-  buildChallengeLibrary,
   createTargetSprint,
-  estimateSession,
   renderChallengesTabHtml,
   renderHudChallengesHtml,
 } from "./sprints.js";
+import { TimelineStore, type ComputedTimeline } from "./timeline-model.js";
+import { TimelineView } from "./timeline-view.js";
 import type {
   CatalogData,
   ChallengeMobContext,
+  ChallengeTemplate,
+  DropFilterKind,
   MeasuredRates,
   PlannerSubTab,
-  SecondaryGoalType,
   ServerMessage,
-  SprintCompoundRule,
   SprintGoalType,
-  SprintPace,
   TabRoute,
   TargetSprint,
   TelemetryEvent,
@@ -82,16 +88,9 @@ const STORAGE_KEYS = Object.freeze({
   challenges: "ms_challenges_v1",
   sprintHistory: "ms_sprint_history_v1",
   portfolio: "ms_portfolio_v1",
+  timeline: "ms_timeline_v1",
+  dropHunter: "ms_drop_hunter_v1",
 });
-
-const SPRINT_TYPE_LABELS: Record<SprintGoalType, string> = {
-  exp_pct: "TARGET VALUE (% EXP)",
-  time: "TARGET MINUTES",
-  kills: "TARGET KILLS",
-  mesos: "TARGET MESOS",
-  drops: "TARGET DROPS",
-  mix: "PRIMARY TIME (MIN)",
-};
 
 // --- Strongly-Typed DOM Bindings (zero manual casts) ---
 const endpointInput = getEl("endpointUrl");
@@ -128,11 +127,9 @@ const viewChallenges = getEl("viewChallenges");
 const viewHistory = getEl("viewHistory");
 const viewPlanner = getEl("viewPlanner");
 const viewSetup = getEl("viewSetup");
-const subTabSessions = getEl("subTabSessions");
 const subTabGuide = getEl("subTabGuide");
 const subTabBuild = getEl("subTabBuild");
 const subTabPortfolio = getEl("subTabPortfolio");
-const viewSessions = getEl("viewSessions");
 const viewGuide = getEl("viewGuide");
 const viewBuild = getEl("viewBuild");
 const viewPortfolio = getEl("viewPortfolio");
@@ -143,35 +140,27 @@ const hudSprintDetail = getEl("hudSprintDetail");
 const hudSprintEta = getEl("hudSprintEta");
 const hudPlanSprintBtn = getEl("hudPlanSprintBtn");
 const hudClearSprintBtn = getEl("hudClearSprintBtn");
+const hudGoalPopover = getEl("hudGoalPopover");
+const quickGoalType = getEl("quickGoalType");
+const quickGoalValue = getEl("quickGoalValue");
+const quickGoalStartBtn = getEl("quickGoalStartBtn");
 const hudSprintTrack = getEl("hudSprintTrack");
 const hudSprintBar = getEl("hudSprintBar");
 const hudManageChallengesBtn = getEl("hudManageChallengesBtn");
 const hudChallengesList = getEl("hudChallengesList");
 const feedFiltersEl = getEl("feedFilters");
 
-const sprintMapContextEl = getEl("sprintMapContext");
-const sprintTemplatesRow = getEl("sprintTemplatesRow");
-const sprintTypeSelect = getEl("sprintTypeSelect");
-const sprintValueLabel = getEl("sprintValueLabel");
-const sprintValueInput = getEl("sprintValueInput");
-const sprintMobField = getEl("sprintMobField");
-const sprintMobSelect = getEl("sprintMobSelect");
-const sprintPaceSelect = getEl("sprintPaceSelect");
-const sprintMixRow = getEl("sprintMixRow");
-const sprintCompoundMode = getEl("sprintCompoundMode");
-const sprintSecondaryType = getEl("sprintSecondaryType");
-const sprintSecondaryValue = getEl("sprintSecondaryValue");
-const sprintCalcEstimateEl = getEl("sprintCalcEstimate");
-const startSprintBtn = getEl("startSprintBtn");
-
 const challengesActiveZone = getEl("challengesActiveZone");
 const challengesLibraryZone = getEl("challengesLibraryZone");
 const activeChallengesCount = getEl("activeChallengesCount");
 const weeklySprintsTag = getEl("weeklySprintsTag");
+const syncChallengesBtn = getEl("syncChallengesBtn");
+const resetChallengesSyncBtn = getEl("resetChallengesSyncBtn");
 const rerollAllChallengesBtn = getEl("rerollAllChallengesBtn");
 const clearChallengesBtn = getEl("clearChallengesBtn");
 const challengesActiveList = getEl("challengesActiveList");
 const challengeCategoryFilter = getEl("challengeCategoryFilter");
+const challengeConfigDrawer = getEl("challengeConfigDrawer");
 const challengesLibraryList = getEl("challengesLibraryList");
 
 const charLevelBadge = getEl("charLevelBadge");
@@ -197,6 +186,9 @@ const mpEl = getEl("mp");
 const mpSubEl = getEl("mpSub");
 const mesosEl = getEl("mesos");
 const npcValueTagEl = getEl("npcValueTag");
+const netMesosPartEl = getEl("netMesosPart");
+const netDropsPartEl = getEl("netDropsPart");
+const netSupplyPartEl = getEl("netSupplyPart");
 const mesoSubEl = getEl("mesoSub");
 const suppliesUsedEl = getEl("suppliesUsed");
 const supplySpendTagEl = getEl("supplySpendTag");
@@ -211,28 +203,31 @@ const dropsEl = getEl("drops");
 const dropSubEl = getEl("dropSub");
 const dropsBreakdownEl = getEl("dropsBreakdown");
 
+const finderModeExpBtn = getEl("finderModeExpBtn");
+const finderModeDropBtn = getEl("finderModeDropBtn");
+const finderExpWrap = getEl("finderExpWrap");
+const finderDropWrap = getEl("finderDropWrap");
+const dropFinderRoot = getEl("dropFinderRoot");
 const guideLevelInput = getEl("guideLevel");
 const guideJobSelect = getEl("guideJob");
 const guideSortSelect = getEl("guideSort");
 const guideSearchInput = getEl("guideSearch");
 const guideListEl = getEl("guideList");
 
-const splitMinTimeInput = getEl("splitMinTime");
-const splitSortSelect = getEl("splitSort");
-const splitSearchInput = getEl("splitSearch");
-const splitOnlyKillsCheck = getEl("splitOnlyKills");
-const splitsTableBody = getEl("splitsTableBody");
-const exportSplitsBtn = getEl("exportSplitsBtn");
-const clearSplitsBtn = getEl("clearSplitsBtn");
+const timelineRoot = getEl("timelineRoot");
 
 // --- Models, Services & Views ---
 const params = new URLSearchParams(window.location.search);
-endpointInput.value =
-  params.get("endpoint") ||
-  params.get("worker") ||
-  localStorage.getItem(STORAGE_KEYS.endpoint) ||
-  localStorage.getItem(STORAGE_KEYS.legacyWorker) ||
-  ENDPOINT_CONFIG.defaultUrl;
+const savedEndpointRaw = localStorage.getItem(STORAGE_KEYS.endpoint) || localStorage.getItem(STORAGE_KEYS.legacyWorker);
+// Auto-migrate legacy default 127.0.0.1:8080 -> 127.0.0.1:47821 once so existing users connect seamlessly
+const migratedSavedEndpoint =
+  savedEndpointRaw && savedEndpointRaw.replace(/\/+$/, "") === ENDPOINT_CONFIG.legacyDefaultUrl
+    ? ENDPOINT_CONFIG.defaultUrl
+    : savedEndpointRaw;
+if (migratedSavedEndpoint === ENDPOINT_CONFIG.defaultUrl && savedEndpointRaw !== migratedSavedEndpoint) {
+  localStorage.setItem(STORAGE_KEYS.endpoint, ENDPOINT_CONFIG.defaultUrl);
+}
+endpointInput.value = params.get("endpoint") || params.get("worker") || migratedSavedEndpoint || ENDPOINT_CONFIG.defaultUrl;
 
 const sessionModel = new SessionModel({
   storage: localStorage,
@@ -268,6 +263,16 @@ const db: CatalogData = {
 const portfolioStore = new PortfolioStore({
   storage: localStorage,
   key: STORAGE_KEYS.portfolio,
+});
+
+const timelineStore = new TimelineStore({
+  storage: localStorage,
+  key: STORAGE_KEYS.timeline,
+});
+
+const dropHunterStore = new DropHunterStore({
+  storage: localStorage,
+  key: STORAGE_KEYS.dropHunter,
 });
 
 // --- Character Level & Job Read-Only Badges ---
@@ -476,11 +481,13 @@ function connectToEndpoint(): void {
 
 downloadWgConfBtn.addEventListener("click", async () => {
   const text = await fetchWireGuardConf(endpointInput.value, state.observedWgPort);
+  const filename = buildWireGuardConfFilename();
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "MapleSprint.conf";
+  a.download = filename;
   a.click();
+  toastView.show("WireGuard Config Ready", `Saved ${filename} — import directly into WireGuard.`);
 });
 
 async function loadCatalog(): Promise<void> {
@@ -497,8 +504,8 @@ async function loadCatalog(): Promise<void> {
     dbStatus.textContent = `${Object.keys(db.maps).length} maps · ${Object.keys(db.mobs).length} mobs · ${Object.keys(db.items).length} items · ${Object.keys(db.skills).length} skills`;
     render();
     renderGuide();
-    renderSplitsTable();
-    renderSessionsPlanner();
+    dropFinderView.render();
+    timelineView.render();
     renderChallenges();
     buildView.syncFromSnapshot();
     buildView.render();
@@ -574,6 +581,7 @@ async function loadMarketCatalog(sourceId: MarketSourceId): Promise<void> {
   marketCatalog = await fetchMarketPrices(desc.id, marketProxyBase);
   marketSourceStatus.textContent = marketCatalog.statusText;
   render();
+  dropFinderView.render();
   portfolioView.render();
 }
 
@@ -651,20 +659,93 @@ const portfolioView = new PortfolioViewController({
   onToast: (title, msg) => toastView.show(title, msg),
 });
 
-function renderInventory(activeSec: number): void {
-  const grossMesos = state.mesos + state.npcLootValue;
-  const supplyCost = sessionModel.getSupplyCost(marketCatalog.byGameId);
-  const netMesos = grossMesos - supplyCost;
-  const netPerHr = state.startTs ? Math.round((netMesos * 3600) / activeSec) : 0;
+function exportTimelineCsv(computed: ComputedTimeline): void {
+  const header = "Start,End,Map,Channel,ActiveSec,EXP,EXP_Per_Hr,Kills,KPM,Mesos,DropsValue,SupplyCost,NetMesos,Drops";
+  const lines = computed.sprints.map((b) => {
+    const mapName = b.mapId != null ? (db.maps[b.mapId]?.name || `Map #${b.mapId}`).replace(/"/g, '""') : "Unknown";
+    return [
+      new Date(b.startTs).toISOString(),
+      new Date(b.endTs).toISOString(),
+      `"${mapName}"`,
+      b.channel ?? "",
+      Math.round(b.activeMs / 1000),
+      b.exp,
+      b.xph,
+      b.kills,
+      b.kpm,
+      b.mesos,
+      b.dropsValue,
+      b.supplyCost,
+      b.netMesos,
+      b.drops,
+    ].join(",");
+  });
+  const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `maplesprint-sprints-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+}
 
-  mesosEl.textContent = netMesos < 0 ? `-${Math.abs(netMesos).toLocaleString()}` : netMesos.toLocaleString();
-  mesosEl.classList.toggle("neg", netMesos < 0);
-  mesosEl.classList.toggle("gold", netMesos >= 0);
-  npcValueTagEl.textContent =
-    supplyCost > 0
-      ? `Gross +${formatCompact(grossMesos)} · -${formatCompact(supplyCost)}`
-      : `Gross +${formatCompact(grossMesos)}`;
-  npcValueTagEl.title = `Looted: ${state.mesos.toLocaleString()} · NPC Drops: +${state.npcLootValue.toLocaleString()} · Supplies: -${supplyCost.toLocaleString()}`;
+const timelineView = new TimelineView(timelineStore, timelineRoot, () => db.maps, {
+  onMutate: () => {
+    renderGuide();
+    renderChallenges();
+  },
+  onExportCsv: exportTimelineCsv,
+  onToast: (title, msg) => toastView.show(title, msg),
+});
+
+const dropFinderView = new DropFinderView(dropHunterStore, dropFinderRoot, {
+  getCatalog: () => db,
+  getMarketPrices: () => marketCatalog.byGameId,
+  getCombatContext: () => buildView.getCombatContext(),
+  onTrackItemHunt: (itemId, itemName) => {
+    sprintStore.pinCustomChallenge({
+      id: `ch_item_${itemId}`,
+      category: "Loot",
+      title: `Loot 1× ${itemName}`,
+      metric: "specific_item",
+      itemId,
+      itemName,
+      target: 1,
+      unit: "item",
+      configurable: true,
+    });
+    renderChallenges();
+    toastView.show("🎯 Item Hunt Pinned", `Tracking 1× ${itemName} on your Challenges board.`);
+    switchTab("challenges");
+  },
+  onTrackMobHunt: (mobId, mobName) => {
+    sprintStore.pinCustomChallenge({
+      id: `ch_mob_${mobId}`,
+      category: "Combat",
+      title: `Hunt 100× ${mobName}`,
+      metric: "mob_kills",
+      mobId,
+      mobName,
+      target: 100,
+      unit: "kills",
+      configurable: true,
+    });
+    renderChallenges();
+    toastView.show("🎯 Mob Hunt Pinned", `Tracking 100× ${mobName} on your Challenges board.`);
+    switchTab("challenges");
+  },
+});
+
+function renderInventory(activeSec: number): void {
+  const bal = sessionModel.getNetBalanceBreakdown(marketCatalog.byGameId, db.items);
+  const netPerHr = state.startTs ? Math.round((bal.net * 3600) / activeSec) : 0;
+
+  mesosEl.textContent = bal.net < 0 ? `-${Math.abs(bal.net).toLocaleString()}` : bal.net.toLocaleString();
+  mesosEl.classList.toggle("neg", bal.net < 0);
+  mesosEl.classList.toggle("gold", bal.net >= 0);
+  npcValueTagEl.textContent = bal.hasFmPricing ? "FM+NPC" : "NPC";
+  npcValueTagEl.title = `Mesos: +${bal.mesos.toLocaleString()} · Drops (${bal.hasFmPricing ? "FM+NPC" : "NPC"}): +${bal.dropsValue.toLocaleString()} · Supplies: -${bal.supplyCost.toLocaleString()}`;
+  netMesosPartEl.textContent = `Mesos +${formatCompact(bal.mesos)}`;
+  netDropsPartEl.textContent = `Drops +${formatCompact(bal.dropsValue)}`;
+  netSupplyPartEl.textContent = `Supplies -${formatCompact(bal.supplyCost)}`;
   mesoSubEl.textContent = `${netPerHr < 0 ? `-${Math.abs(netPerHr).toLocaleString()}` : netPerHr.toLocaleString()} net / hr`;
 
   dropsEl.textContent = state.drops.toLocaleString();
@@ -673,7 +754,7 @@ function renderInventory(activeSec: number): void {
     .filter((e) => e.qty > 0)
     .sort((a, b) => b.qty - a.qty);
   if (dropEntries.length > 0) {
-    dropSubEl.textContent = `${dropEntries.length} type${dropEntries.length === 1 ? "" : "s"} · +${formatCompact(state.npcLootValue)} NPC`;
+    dropSubEl.textContent = `${dropEntries.length} type${dropEntries.length === 1 ? "" : "s"} · +${formatCompact(bal.dropsValue)} ${bal.hasFmPricing ? "FM+NPC" : "NPC"}`;
   } else {
     dropSubEl.textContent = "No drops yet";
   }
@@ -690,7 +771,7 @@ function renderInventory(activeSec: number): void {
 
   // R11: Supplies Used breakdown + click-to-edit unit cost
   suppliesUsedEl.textContent = state.consumablesUsed.toLocaleString();
-  supplySpendTagEl.textContent = supplyCost > 0 ? `-${formatCompact(supplyCost)} mesos` : "-0 mesos";
+  supplySpendTagEl.textContent = bal.supplyCost > 0 ? `-${formatCompact(bal.supplyCost)} mesos` : "-0 mesos";
   const supplyEntries = Object.entries(state.consumedByItem)
     .map(([id, qty]) => {
       const numId = Number(id);
@@ -741,10 +822,12 @@ function getEffectiveGuideLevel(): number {
 }
 
 function renderChallenges(): void {
-  const lib = buildChallengeLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
-  const weeklyCount = sprintStore.getWeeklySprintCount();
+  const lib = sprintStore.getLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
+  const autoSprints = timelineStore.compute().sprints.length;
   activeChallengesCount.textContent = `${sprintStore.activeChallenges.length} / ${SPRINT_CONFIG.maxActiveChallenges} active`;
-  weeklySprintsTag.textContent = `${weeklyCount} sprint${weeklyCount === 1 ? "" : "s"} this week`;
+  weeklySprintsTag.textContent = `${autoSprints} auto-sprint${autoSprints === 1 ? "" : "s"}`;
+  resetChallengesSyncBtn.classList.toggle("hidden", !sprintStore.paceProfile?.hasData);
+  syncChallengesBtn.classList.toggle("active", Boolean(sprintStore.paceProfile?.hasData));
   hudChallengesList.innerHTML = renderHudChallengesHtml(sprintStore.activeChallenges);
   if (!viewChallenges.classList.contains("hidden")) {
     const { activeHtml, libHtml } = renderChallengesTabHtml(
@@ -758,10 +841,20 @@ function renderChallenges(): void {
 }
 
 function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: MeasuredRates): void {
+  const bal = sessionModel.getNetBalanceBreakdown(marketCatalog.byGameId, db.items);
+  const autoSprintsCount = timelineStore.compute().sprints.length;
   const { sprintProgress, sprintJustCompleted, newlyCompletedChallenges } = sprintStore.evaluateAndSync(
     state,
     effectiveActiveMs,
-    rates
+    rates,
+    Date.now(),
+    {
+      marketPrices: marketCatalog.byGameId,
+      catalogItems: db.items,
+      netProfit: bal.net,
+      grossEarnings: bal.mesos + bal.dropsValue,
+      autoSprintsCount,
+    }
   );
 
   if (sprintStore.activeSprint && sprintProgress) {
@@ -774,13 +867,13 @@ function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: Measu
     hudSprintBar.style.width = `${sprintProgress.pct.toFixed(1)}%`;
     hudSprintBar.classList.toggle("done", sprintProgress.completed);
     if (sprintJustCompleted) {
-      toastView.show("🎯 Sprint Complete!", `${sprintJustCompleted.title}${mapSuffix}`);
-      feedView.add(`Sprint Complete: ${sprintJustCompleted.title}${mapSuffix}`, "challenges", true);
+      toastView.show("🎯 Goal Complete!", `${sprintJustCompleted.title}${mapSuffix}`);
+      feedView.add(`Goal Complete: ${sprintJustCompleted.title}${mapSuffix}`, "challenges", true);
     }
   } else {
-    hudSprintTitle.textContent = "No target active";
-    hudSprintDetail.textContent = "Plan a target session or start grinding freely.";
-    hudSprintEta.textContent = "No target";
+    hudSprintTitle.textContent = "Free Grind (Auto-Sprint)";
+    hudSprintDetail.textContent = "Sprints segment automatically on your Timeline — or set a quick goal.";
+    hudSprintEta.textContent = "Auto";
     hudSprintTrack.classList.add("hidden");
     hudClearSprintBtn.classList.add("hidden");
     hudSprintBar.style.width = "0%";
@@ -839,7 +932,7 @@ function render(): void {
     mapLine.textContent = `${m ? `${m.name} (${m.street})` : `Map #${state.mapId}`} • Ch. ${state.ch ?? "?"}`;
   } else if (endpointClient.isOpen()) {
     if (lastWgHandshake === false) {
-      mapLine.textContent = "WireGuard disconnected — Download & activate MapleSprint.conf in Setup";
+      mapLine.textContent = "WireGuard disconnected — Download & import .conf in Setup";
     } else if (state.rawChunksReceived > 0) {
       mapLine.textContent = `Live stream active (${state.rawChunksReceived.toLocaleString()} segs) — Change map or Ch. once to sync character & map`;
     } else if (lastWgHandshake === true && lastWgActiveFlows === 0) {
@@ -853,9 +946,7 @@ function render(): void {
   eventCountEl.textContent = `${state.events.toLocaleString()} events`;
 
   if (!viewHistory.classList.contains("hidden")) {
-    const liveSplitMs =
-      state.currentSplit && isGrinding ? (state.currentSplit.active_ms || 0) + pendingDelta : null;
-    renderSplitsTable(liveSplitMs);
+    timelineView.render();
   }
 
   renderActiveSprintAndChallenges(effectiveActiveMs, {
@@ -879,6 +970,14 @@ function render(): void {
 // --- Event Ingestion ---
 function handleEvent(ev: TelemetryEvent): void {
   const res = sessionModel.applyEvent(ev, db, marketCatalog.byGameId);
+  if (res.timelineDelta) {
+    const td = res.timelineDelta;
+    if (td.mapChanged && td.mapId != null) {
+      timelineStore.onMapEnter(td.mapId, td.channel, db.maps, td.ts);
+    } else if (td.mapId != null) {
+      timelineStore.recordTelemetry(td.mapId, td.channel, db.maps, td, td.ts);
+    }
+  }
   if (res.levelChanged || res.jobChanged) {
     syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
     buildView.syncFromSnapshot();
@@ -902,7 +1001,7 @@ function handleEvent(ev: TelemetryEvent): void {
   }
   if (res.mpDeltaText) mpSubEl.textContent = res.mpDeltaText;
   for (const item of res.feed) feedView.add(item.text, item.category, Boolean(item.major));
-  if (res.splitUpdated && !viewHistory.classList.contains("hidden")) renderSplitsTable();
+  if (res.splitUpdated && !viewHistory.classList.contains("hidden")) timelineView.render();
 }
 
 function handleServerMessage(rawJson: string): void {
@@ -925,7 +1024,7 @@ function handleServerMessage(rawJson: string): void {
     if (msg.data) {
       const res = sessionModel.applyInit(msg.data);
       syncDetectedCharacterToGuide(res.levelChanged, res.jobChanged);
-      if (res.splitsMerged) renderSplitsTable();
+      if (res.splitsMerged && !viewHistory.classList.contains("hidden")) timelineView.render();
       render();
     }
   } else if (msg.type === "events") {
@@ -942,10 +1041,21 @@ function renderGuide(): void {
     1,
     Math.min(MAX_CLASSIC_LEVEL, Number(guideLevelInput.value) || state.level || HUD_CONFIG.defaultGuideLevel)
   );
+  // Combine legacy splits with non-excluded timeline sprints for recorded EXP/h lookup
+  const tlSprints = timelineStore.compute().sprints.map((s) => ({
+    map_id: s.mapId ?? 0,
+    channel: s.channel,
+    started_ts: s.startTs,
+    active_ms: s.activeMs,
+    exp_gained: s.exp,
+    kills: s.kills,
+    mesos_gained: s.mesos + s.dropsValue,
+    drops: s.drops,
+  }));
   guideListEl.innerHTML = renderGuideHtml({
     loaded: db.loaded,
     guideMaps: db.guideMaps,
-    mapSplits: state.mapSplits,
+    mapSplits: tlSprints.length > 0 ? tlSprints : state.mapSplits,
     charLv,
     jobFilter: guideJobSelect.value,
     sortBy: guideSortSelect.value,
@@ -953,176 +1063,212 @@ function renderGuide(): void {
   });
 }
 
-function renderSplitsTable(liveActiveMs: number | null = null): void {
-  splitsTableBody.innerHTML = renderSplitsHtml(state.mapSplits, db.maps, {
-    mobsDb: db.mobs,
-    minTimeSec: Math.max(0, Number(splitMinTimeInput.value) || 0),
-    onlyKills: splitOnlyKillsCheck.checked,
-    query: splitSearchInput.value,
-    sortBy: splitSortSelect.value,
-    activeStartedTs: state.currentSplit?.started_ts ?? null,
-    liveActiveMs,
-  });
-}
-
-// --- Sessions Planner Controller ---
-function populateSprintMobOptions(): void {
-  const prevVal = sprintMobSelect.value;
-  sprintMobSelect.replaceChildren();
-  const anyOpt = document.createElement("option");
-  anyOpt.value = "";
-  anyOpt.textContent = "Any monster";
-  sprintMobSelect.append(anyOpt);
-
-  const mobs: Array<{ id: number; name: string }> = [];
-  const seen = new Set<number>();
-  const addMob = (id: number | null | undefined, name: string | undefined): void => {
-    if (id == null || seen.has(Number(id))) return;
-    seen.add(Number(id));
-    mobs.push({ id: Number(id), name: name || `Mob #${id}` });
-  };
-
-  if (sprintStore.plannedMapContext?.mobs) {
-    for (const m of sprintStore.plannedMapContext.mobs) addMob(m.id, m.name);
-  }
-  if (state.mapId != null) {
-    const mapEntry = db.guideMaps.find((m) => (m.mapId ?? m.id) === state.mapId);
-    if (mapEntry?.mobs) {
-      for (const m of mapEntry.mobs) addMob(m.id, m.name);
-    }
-  }
-  for (const idStr of Object.keys(state.killsByMob)) {
-    const id = Number(idStr);
-    if (id > 0) addMob(id, db.mobs[id]?.name);
-  }
-
-  for (const m of mobs) {
-    const opt = document.createElement("option");
-    opt.value = String(m.id);
-    opt.textContent = m.name;
-    sprintMobSelect.append(opt);
-  }
-  if ([...sprintMobSelect.options].some((o) => o.value === prevVal)) {
-    sprintMobSelect.value = prevVal;
-  }
-}
-
-let selectedTemplateId: string | null = SPRINT_TEMPLATES[0]?.id ?? null;
-
-function highlightSelectedTemplate(): void {
-  for (const btn of sprintTemplatesRow.querySelectorAll("[data-template-id]")) {
-    const active = selectedTemplateId !== null && btn.getAttribute("data-template-id") === selectedTemplateId;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-pressed", String(active));
-  }
-}
-
-function buildSprintDraftFromForm(): TargetSprint {
-  const type = (sprintTypeSelect.value || "exp_pct") as SprintGoalType;
-  const value = Math.max(1, Number(sprintValueInput.value) || 1);
-  const mobId = type === "kills" && sprintMobSelect.value ? Number(sprintMobSelect.value) : null;
-  const mobName = mobId != null ? sprintMobSelect.selectedOptions[0]?.textContent || db.mobs[mobId]?.name || null : null;
-  const mapId = sprintStore.plannedMapContext?.mapId ?? state.mapId ?? null;
-  const mapName =
-    sprintStore.plannedMapContext?.name ?? (state.mapId != null ? db.maps[state.mapId]?.name || null : null);
-  return createTargetSprint({
+// --- Inline Live HUD Quick Goal Popover ---
+function launchQuickGoal(type: Exclude<SprintGoalType, "mix">, value: number, mapId?: number | null, mapName?: string | null): void {
+  const sprint: TargetSprint = createTargetSprint({
     type,
-    value,
+    value: Math.max(1, value),
     level: getEffectiveGuideLevel(),
     totalExp: state.totalExp,
-    pace: (sprintPaceSelect.value || "balanced") as SprintPace,
-    compound: (sprintCompoundMode.value || "any") as SprintCompoundRule,
-    secondaryType: (sprintSecondaryType.value || "exp_pct") as SecondaryGoalType,
-    secondaryValue: Math.max(1, Number(sprintSecondaryValue.value) || 3),
-    mobId,
-    mobName,
-    mapId,
-    mapName,
+    mapId: mapId ?? state.mapId,
+    mapName: mapName ?? (state.mapId != null ? db.maps[state.mapId]?.name || null : null),
   });
-}
-
-function resolveEstimateRates(): MeasuredRates {
-  const live = sessionModel.computeMeasuredRates();
-  if (live.xph || live.kpm || live.mph || live.dpm) return live;
-  const targetMapId = sprintStore.plannedMapContext?.mapId ?? state.mapId ?? null;
-  if (targetMapId != null) {
-    const mapXph = recordedRateForMap(state.mapSplits, targetMapId);
-    if (mapXph > 0) return { xph: mapXph };
-  }
-  return {};
-}
-
-function updateSprintCalculator(): void {
-  const type = (sprintTypeSelect.value || "exp_pct") as SprintGoalType;
-  sprintValueLabel.textContent = SPRINT_TYPE_LABELS[type] || "TARGET VALUE";
-  sprintMobField.classList.toggle("hidden", type !== "kills");
-  sprintMixRow.classList.toggle("hidden", type !== "mix");
-
-  const draft = buildSprintDraftFromForm();
-  const est = estimateSession(draft, resolveEstimateRates());
-  sprintCalcEstimateEl.replaceChildren();
-
-  const line1 = document.createElement("strong");
-  line1.textContent =
-    est.estMins !== null
-      ? `Est. ~${est.estMins} min · ${est.difficulty} (${draft.title})`
-      : `Est. — · ${draft.title}`;
-  const line2 = document.createElement("span");
-  line2.className = "muted small";
-  const levelNote =
-    state.level === null && draft.goals.some((g) => g.type === "exp_pct")
-      ? ` (preview at Lv.${getEffectiveGuideLevel()} until detected in-game)`
-      : "";
-  line2.textContent = `${est.splitHint ? `${est.rateSource} — ${est.splitHint}` : est.rateSource}${levelNote}`;
-  sprintCalcEstimateEl.append(line1, line2);
-}
-
-function renderSessionsPlanner(): void {
-  if (sprintTemplatesRow.children.length === 0) {
-    for (const tpl of SPRINT_TEMPLATES) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pill wake";
-      btn.textContent = tpl.name;
-      btn.dataset.templateId = tpl.id;
-      sprintTemplatesRow.append(btn);
-    }
-  }
-  highlightSelectedTemplate();
-
-  const ctx = sprintStore.plannedMapContext;
-  if (ctx) {
-    sprintMapContextEl.classList.remove("hidden");
-    sprintMapContextEl.replaceChildren();
-    const text = document.createElement("span");
-    text.textContent = `Planned Map: ${ctx.name} (${ctx.mobs.map((m) => m.name).slice(0, 3).join(", ")})`;
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "pill wake";
-    clearBtn.textContent = "✕ Clear Map";
-    clearBtn.addEventListener("click", () => {
-      sprintStore.setPlannedMapContext(null);
-      renderSessionsPlanner();
-    });
-    sprintMapContextEl.append(text, clearBtn);
-  } else {
-    sprintMapContextEl.classList.add("hidden");
-  }
-
-  populateSprintMobOptions();
-  updateSprintCalculator();
-}
-
-function launchTargetSprint(sprint: TargetSprint): void {
-  softResetSprint();
   sprintStore.startSprint(sprint);
-  toastView.show("🎯 Target Sprint Started", sprint.title);
-  feedView.add(`Started Target Sprint: ${sprint.title}`, "challenges", true);
+  hudGoalPopover.classList.add("hidden");
+  toastView.show("🎯 Goal Set", sprint.title);
+  feedView.add(`Goal Set: ${sprint.title}`, "challenges", true);
   render();
-  switchTab("hud");
 }
 
-// --- Navigation & UI Event Wiring (Option B: 4 Top Tabs + Planner & Vault Sub-Switch) ---
+hudPlanSprintBtn.addEventListener("click", () => {
+  hudGoalPopover.classList.toggle("hidden");
+});
+
+hudGoalPopover.addEventListener("click", (ev) => {
+  const target = ev.target instanceof Element ? ev.target : null;
+  const preset = target?.closest<HTMLButtonElement>("[data-quick-goal]");
+  if (!preset) return;
+  const [gType, gVal] = (preset.dataset.quickGoal || "").split(":");
+  if (gType && gVal) {
+    launchQuickGoal(gType as Exclude<SprintGoalType, "mix">, Number(gVal));
+  }
+});
+
+quickGoalStartBtn.addEventListener("click", () => {
+  const type = (quickGoalType.value || "exp_pct") as Exclude<SprintGoalType, "mix">;
+  const val = Math.max(1, Number(quickGoalValue.value) || 1);
+  launchQuickGoal(type, val);
+});
+
+// --- Inline Challenge Customizer Drawer (Top 20 Configurable Challenges) ---
+let editingChallengeTemplate: ChallengeTemplate | null = null;
+
+function closeChallengeConfigDrawer(): void {
+  editingChallengeTemplate = null;
+  challengeConfigDrawer.classList.add("hidden");
+  challengeConfigDrawer.innerHTML = "";
+}
+
+function openChallengeConfigDrawer(tpl: ChallengeTemplate): void {
+  editingChallengeTemplate = { ...tpl };
+  const lv = getEffectiveGuideLevel();
+  const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
+
+  let fieldsHtml = "";
+  if (tpl.metric === "exp") {
+    const pct = tpl.pctTarget ?? Math.max(1, Math.round((tpl.target / reqExp) * 100));
+    fieldsHtml = `<label class="tl-rule-field"><span>Target +% EXP</span><input id="chCfgPrimary" type="number" min="1" max="500" value="${pct}" /></label>`;
+  } else if (tpl.metric === "mob_kills") {
+    const mobOpts = Object.entries(db.mobs)
+      .slice(0, 800)
+      .map(([id, m]) => `<option value="${escapeHtml(m.name)} #${id}"></option>`)
+      .join("");
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Monster</span><input id="chCfgEntity" type="search" list="chCfgMobList" value="${escapeHtml(tpl.mobName || `Mob #${tpl.mobId}`)} #${tpl.mobId}" /><datalist id="chCfgMobList">${mobOpts}</datalist></label>
+      <label class="tl-rule-field"><span>Kill Target</span><input id="chCfgPrimary" type="number" min="1" max="100000" value="${tpl.target}" /></label>`;
+  } else if (tpl.metric === "specific_item") {
+    const itemMap = new Map<number, string>();
+    for (const [id, it] of Object.entries(db.items)) itemMap.set(Number(id), it.name);
+    for (const [id, m] of Object.entries(marketCatalog.byGameId)) if (m.name) itemMap.set(Number(id), m.name);
+    const itemOpts = [...itemMap.entries()]
+      .slice(0, 1200)
+      .map(([id, name]) => `<option value="${escapeHtml(name)} #${id}"></option>`)
+      .join("");
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Item / Scroll</span><input id="chCfgEntity" type="search" list="chCfgItemList" value="${escapeHtml(tpl.itemName || `Item #${tpl.itemId}`)} #${tpl.itemId}" /><datalist id="chCfgItemList">${itemOpts}</datalist></label>
+      <label class="tl-rule-field"><span>Quantity</span><input id="chCfgPrimary" type="number" min="1" max="9999" value="${tpl.target}" /></label>`;
+  } else if (tpl.metric === "drop_category") {
+    const filterOpts = (Object.keys(DROP_FILTER_LABELS) as DropFilterKind[])
+      .map((k) => `<option value="${k}" ${tpl.dropFilter === k ? "selected" : ""}>${escapeHtml(DROP_FILTER_LABELS[k])}</option>`)
+      .join("");
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Drop Kind</span><select id="chCfgDropFilter">${filterOpts}</select></label>
+      <label class="tl-rule-field"><span>Count</span><input id="chCfgPrimary" type="number" min="1" max="10000" value="${tpl.target}" /></label>
+      <label class="tl-rule-field"><span>Valuable Min FM</span><input id="chCfgSecondary" type="number" min="1000" step="5000" value="${tpl.minValue ?? DEFAULT_VALUABLE_DROP_MIN}" /></label>`;
+  } else if (tpl.metric === "untouchable") {
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Kill Target</span><input id="chCfgPrimary" type="number" min="10" max="10000" value="${tpl.target}" /></label>
+      <label class="tl-rule-field"><span>Max Damage Cap</span><input id="chCfgSecondary" type="number" min="100" step="250" value="${tpl.damageCap}" /></label>`;
+  } else if (tpl.metric === "frugal") {
+    const pct = tpl.pctTarget ?? Math.max(1, Math.round((tpl.target / reqExp) * 100));
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Target +% EXP</span><input id="chCfgPrimary" type="number" min="1" max="500" value="${pct}" /></label>
+      <label class="tl-rule-field"><span>Max Potions</span><input id="chCfgSecondary" type="number" min="0" max="500" value="${tpl.potionCap}" /></label>`;
+  } else if (tpl.metric === "pace_xph") {
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Duration (min)</span><input id="chCfgPrimary" type="number" min="1" max="240" value="${tpl.target}" /></label>
+      <label class="tl-rule-field"><span>Min EXP/h</span><input id="chCfgSecondary" type="number" min="1000" step="5000" value="${tpl.minXph}" /></label>`;
+  } else if (tpl.metric === "pace_kpm") {
+    fieldsHtml = `
+      <label class="tl-rule-field"><span>Duration (min)</span><input id="chCfgPrimary" type="number" min="1" max="240" value="${tpl.target}" /></label>
+      <label class="tl-rule-field"><span>Min Kills/m</span><input id="chCfgSecondary" type="number" min="1" max="500" value="${tpl.minKpm}" /></label>`;
+  } else {
+    fieldsHtml = `<label class="tl-rule-field"><span>Target (${escapeHtml(tpl.unit)})</span><input id="chCfgPrimary" type="number" min="1" max="100000000" value="${tpl.target}" /></label>`;
+  }
+
+  challengeConfigDrawer.innerHTML = `
+    <div class="ch-cfg-head">
+      <strong>Customize: ${escapeHtml(tpl.title)}</strong>
+      <button type="button" class="pill wake" data-ch-cfg-cancel="1">Cancel</button>
+    </div>
+    <div class="ch-cfg-fields">${fieldsHtml}</div>
+    <div class="ch-cfg-foot">
+      <button type="button" class="btn primary" data-ch-cfg-save="1">Save &amp; Pin to Board</button>
+    </div>
+  `;
+  challengeConfigDrawer.classList.remove("hidden");
+}
+
+challengeConfigDrawer.addEventListener("click", (ev) => {
+  const target = ev.target instanceof Element ? ev.target : null;
+  if (target?.closest("[data-ch-cfg-cancel]")) {
+    closeChallengeConfigDrawer();
+    return;
+  }
+  if (!target?.closest("[data-ch-cfg-save]") || !editingChallengeTemplate) return;
+
+  const tpl = editingChallengeTemplate;
+  const primary = Math.max(1, Number((document.getElementById("chCfgPrimary") as HTMLInputElement | null)?.value) || tpl.target);
+  const secondary = Math.max(0, Number((document.getElementById("chCfgSecondary") as HTMLInputElement | null)?.value) || 0);
+  const entityRaw = (document.getElementById("chCfgEntity") as HTMLInputElement | null)?.value?.trim() || "";
+  const lv = getEffectiveGuideLevel();
+  const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
+
+  let custom: ChallengeTemplate = { ...tpl };
+  if (tpl.metric === "exp") {
+    custom = { ...tpl, pctTarget: primary, target: Math.max(500, Math.round(reqExp * (primary / 100))), title: `Gain +${primary}% EXP` };
+  } else if (tpl.metric === "mob_kills") {
+    const idMatch = entityRaw.match(/#(\d+)\s*$/) || entityRaw.match(/^(\d+)$/);
+    let mobId = idMatch ? Number(idMatch[1]) : tpl.mobId;
+    let mobName = db.mobs[mobId]?.name || tpl.mobName || `Mob #${mobId}`;
+    if (!idMatch && entityRaw) {
+      const found = Object.entries(db.mobs).find(([, m]) => m.name.toLowerCase().includes(entityRaw.toLowerCase()));
+      if (found) {
+        mobId = Number(found[0]);
+        mobName = found[1].name;
+      }
+    }
+    custom = { ...tpl, id: `ch_mob_${mobId}`, mobId, mobName, target: primary, title: `Hunt ${primary}× ${mobName}` };
+  } else if (tpl.metric === "specific_item") {
+    const idMatch = entityRaw.match(/#(\d+)\s*$/) || entityRaw.match(/^(\d+)$/);
+    let itemId = idMatch ? Number(idMatch[1]) : tpl.itemId;
+    let itemName = db.items[itemId]?.name || marketCatalog.byGameId[itemId]?.name || tpl.itemName || `Item #${itemId}`;
+    if (!idMatch && entityRaw) {
+      const low = entityRaw.toLowerCase();
+      const foundMarket = Object.entries(marketCatalog.byGameId).find(([, m]) => m.name?.toLowerCase().includes(low));
+      const foundDb = Object.entries(db.items).find(([, it]) => it.name.toLowerCase().includes(low));
+      if (foundMarket) {
+        itemId = Number(foundMarket[0]);
+        itemName = foundMarket[1].name || `Item #${itemId}`;
+      } else if (foundDb) {
+        itemId = Number(foundDb[0]);
+        itemName = foundDb[1].name;
+      }
+    }
+    custom = { ...tpl, id: `ch_item_${itemId}`, itemId, itemName, target: primary, title: `Loot ${primary}× ${itemName}` };
+  } else if (tpl.metric === "drop_category") {
+    const dropFilter = ((document.getElementById("chCfgDropFilter") as HTMLSelectElement | null)?.value || tpl.dropFilter) as DropFilterKind;
+    const minValue = Math.max(1000, secondary || DEFAULT_VALUABLE_DROP_MIN);
+    const label =
+      dropFilter === "valuable"
+        ? `Loot ${primary} Valuable Drops (≥ ${formatCompact(minValue)} FM)`
+        : `Loot ${primary} ${DROP_FILTER_LABELS[dropFilter]}`;
+    custom = { ...tpl, id: `ch_drop_${dropFilter}_${primary}`, dropFilter, minValue, target: primary, unit: dropFilter === "all" ? "drops" : dropFilter, title: label };
+  } else if (tpl.metric === "untouchable") {
+    const cap = Math.max(100, secondary || tpl.damageCap);
+    custom = { ...tpl, target: primary, damageCap: cap, title: `Untouchable: ${primary} kills < ${cap.toLocaleString()} dmg` };
+  } else if (tpl.metric === "frugal") {
+    const cap = Math.max(0, secondary);
+    custom = { ...tpl, pctTarget: primary, target: Math.max(500, Math.round(reqExp * (primary / 100))), potionCap: cap, title: `Frugal: +${primary}% EXP ≤ ${cap} pots` };
+  } else if (tpl.metric === "pace_xph") {
+    const minXph = Math.max(1000, secondary || tpl.minXph);
+    custom = { ...tpl, target: primary, minXph, title: `Speedrun: ≥ ${formatCompact(minXph)} EXP/h for ${primary}m` };
+  } else if (tpl.metric === "pace_kpm") {
+    const minKpm = Math.max(1, secondary || tpl.minKpm);
+    custom = { ...tpl, target: primary, minKpm, title: `Kill Frenzy: ≥ ${minKpm} kills/m for ${primary}m` };
+  } else if (tpl.metric === "kills") {
+    custom = { ...tpl, target: primary, title: `Slay ${primary.toLocaleString()} monsters` };
+  } else if (tpl.metric === "mesos") {
+    custom = { ...tpl, target: primary, title: `Earn ${formatCompact(primary)} gross (mesos + drops)` };
+  } else if (tpl.metric === "mesos_net") {
+    custom = { ...tpl, target: primary, title: `Net Profit +${formatCompact(primary)} (after supplies)` };
+  } else if (tpl.metric === "jackpot") {
+    custom = { ...tpl, target: primary, title: `Jackpot Drop ≥ ${formatCompact(primary)} FM` };
+  } else if (tpl.metric === "maps") {
+    custom = { ...tpl, target: primary, title: `Train across ${primary} hunting maps` };
+  } else if (tpl.metric === "active_mins") {
+    custom = { ...tpl, target: primary, title: `${primary} min active grinding` };
+  } else if (tpl.metric === "weekly_sprints") {
+    custom = { ...tpl, target: primary, title: `Complete ${primary} auto-sprints` };
+  }
+
+  sprintStore.pinCustomChallenge(custom);
+  closeChallengeConfigDrawer();
+  renderChallenges();
+  toastView.show("Challenge Pinned", custom.title);
+});
+
+// --- Navigation & UI Event Wiring (4 Top Tabs + 3-Way Planner & Vault) ---
 const TAB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, TabRoute]> = [
   [tabHud, viewHud, "hud"],
   [tabChallenges, viewChallenges, "challenges"],
@@ -1132,17 +1278,32 @@ const TAB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, TabRoute]> =
 ];
 
 const PLANNER_SUB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, PlannerSubTab]> = [
-  [subTabSessions, viewSessions, "sessions"],
   [subTabGuide, viewGuide, "guide"],
   [subTabBuild, viewBuild, "build"],
   [subTabPortfolio, viewPortfolio, "portfolio"],
 ];
 
-let activePlannerSub: PlannerSubTab = "sessions";
+let activePlannerSub: PlannerSubTab = "guide";
+let finderMode: "exp" | "drop" = "exp";
+
+function setFinderMode(mode: "exp" | "drop"): void {
+  finderMode = mode;
+  finderModeExpBtn.classList.toggle("active", mode === "exp");
+  finderModeDropBtn.classList.toggle("active", mode === "drop");
+  finderExpWrap.classList.toggle("hidden", mode !== "exp");
+  finderDropWrap.classList.toggle("hidden", mode !== "drop");
+  if (mode === "exp") renderGuide();
+  else dropFinderView.render();
+}
+
+finderModeExpBtn.addEventListener("click", () => setFinderMode("exp"));
+finderModeDropBtn.addEventListener("click", () => setFinderMode("drop"));
 
 function renderActivePlannerSub(): void {
-  if (activePlannerSub === "sessions") renderSessionsPlanner();
-  if (activePlannerSub === "guide") renderGuide();
+  if (activePlannerSub === "guide") {
+    if (finderMode === "exp") renderGuide();
+    else dropFinderView.render();
+  }
   if (activePlannerSub === "build") {
     buildView.syncFromSnapshot();
     buildView.render();
@@ -1168,7 +1329,7 @@ function switchTab(tabName: TabRoute, plannerSub?: PlannerSubTab): void {
     view.classList.toggle("hidden", !active);
   }
   if (tabName === "challenges") renderChallenges();
-  if (tabName === "history") renderSplitsTable();
+  if (tabName === "history") timelineView.render();
   if (tabName === "planner") {
     if (plannerSub) switchPlannerSubTab(plannerSub);
     else renderActivePlannerSub();
@@ -1180,58 +1341,15 @@ tabChallenges.addEventListener("click", () => switchTab("challenges"));
 tabHistory.addEventListener("click", () => switchTab("history"));
 tabPlanner.addEventListener("click", () => switchTab("planner"));
 tabSetup.addEventListener("click", () => switchTab("setup"));
-subTabSessions.addEventListener("click", () => switchPlannerSubTab("sessions"));
 subTabGuide.addEventListener("click", () => switchPlannerSubTab("guide"));
 subTabBuild.addEventListener("click", () => switchPlannerSubTab("build"));
 subTabPortfolio.addEventListener("click", () => switchPlannerSubTab("portfolio"));
 pipBtn.addEventListener("click", () => void pipOverlay.toggle(render));
 
-hudPlanSprintBtn.addEventListener("click", () => switchTab("planner", "sessions"));
 hudManageChallengesBtn.addEventListener("click", () => switchTab("challenges"));
 hudClearSprintBtn.addEventListener("click", () => {
   sprintStore.clearSprint();
   render();
-});
-
-sprintTemplatesRow.addEventListener("click", (ev) => {
-  const target = ev.target instanceof Element ? ev.target : null;
-  const btn = target?.closest("[data-template-id]");
-  if (!btn) return;
-  const tpl = SPRINT_TEMPLATES.find((t) => t.id === btn.getAttribute("data-template-id"));
-  if (!tpl) return;
-  selectedTemplateId = tpl.id;
-  sprintTypeSelect.value = tpl.type;
-  sprintValueInput.value = String(tpl.value);
-  sprintPaceSelect.value = tpl.pace || "balanced";
-  if (tpl.type === "mix") {
-    sprintCompoundMode.value = tpl.compound || "any";
-    sprintSecondaryType.value = tpl.secondaryType || "exp_pct";
-    sprintSecondaryValue.value = String(tpl.secondaryValue || 3);
-  }
-  highlightSelectedTemplate();
-  updateSprintCalculator();
-});
-
-for (const ctrl of [
-  sprintTypeSelect,
-  sprintValueInput,
-  sprintMobSelect,
-  sprintPaceSelect,
-  sprintCompoundMode,
-  sprintSecondaryType,
-  sprintSecondaryValue,
-]) {
-  const onManualEdit = (): void => {
-    selectedTemplateId = null;
-    highlightSelectedTemplate();
-    updateSprintCalculator();
-  };
-  ctrl.addEventListener("input", onManualEdit);
-  ctrl.addEventListener("change", onManualEdit);
-}
-
-startSprintBtn.addEventListener("click", () => {
-  launchTargetSprint(buildSprintDraftFromForm());
 });
 
 guideListEl.addEventListener("click", (ev) => {
@@ -1242,7 +1360,8 @@ guideListEl.addEventListener("click", (ev) => {
   const entry = db.guideMaps.find((m) => (m.mapId ?? m.id) === mapId);
   if (!entry) return;
   sprintStore.setPlannedMapContext({ mapId: entry.mapId ?? mapId, name: entry.name, mobs: entry.mobs || [] });
-  switchTab("planner", "sessions");
+  launchQuickGoal("exp_pct", 30, entry.mapId ?? mapId, entry.name);
+  switchTab("hud");
 });
 
 challengesActiveList.addEventListener("click", (ev) => {
@@ -1266,6 +1385,14 @@ challengesActiveList.addEventListener("click", (ev) => {
 
 challengesLibraryList.addEventListener("click", (ev) => {
   const target = ev.target instanceof Element ? ev.target : null;
+  const cfgBtn = target?.closest("[data-config-challenge]");
+  if (cfgBtn) {
+    const id = cfgBtn.getAttribute("data-config-challenge");
+    const lib = sprintStore.getLibrary(getEffectiveGuideLevel(), getChallengeMobContext());
+    const tpl = lib.find((t) => t.id === id);
+    if (tpl) openChallengeConfigDrawer(tpl);
+    return;
+  }
   const pinBtn = target?.closest("[data-pin-challenge]");
   if (pinBtn) {
     const id = pinBtn.getAttribute("data-pin-challenge");
@@ -1342,6 +1469,37 @@ wireChallengeDropZone(challengesLibraryZone, "active", (id) => {
   sprintStore.unpinChallenge(id);
 });
 
+syncChallengesBtn.addEventListener("click", () => {
+  let pace = timelineStore.getPaceProfile();
+  if (!pace.hasData) {
+    const live = sessionModel.computeMeasuredRates();
+    if (live.xph || live.kpm) {
+      pace = {
+        hasData: true,
+        xph: Math.round(live.xph || 0),
+        kpm: Number((live.kpm || 0).toFixed(1)),
+        netMph: Math.round(live.mph || 0),
+        grossMph: Math.round(live.mph || 0),
+        dmgPerMin: 0,
+        sprintsCount: 0,
+      };
+    }
+  }
+  if (!pace.hasData) {
+    toastView.show("No Pace Data Yet", "Grind for at least 30s so MapleSprint can measure your EXP/hr & kills/min.");
+    return;
+  }
+  sprintStore.applyPaceSync(pace, getEffectiveGuideLevel(), getChallengeMobContext());
+  renderChallenges();
+  toastView.show("⚡ Challenges Synced to Your Pace", `Calibrated from ${formatCompact(pace.xph)} EXP/h · ${pace.kpm} kills/m.`);
+});
+
+resetChallengesSyncBtn.addEventListener("click", () => {
+  sprintStore.resetPaceSync(getEffectiveGuideLevel(), getChallengeMobContext());
+  renderChallenges();
+  toastView.show("Defaults Restored", "Challenge library reset to standard Top-20 targets.");
+});
+
 rerollAllChallengesBtn.addEventListener("click", () => {
   sprintStore.rerollAll(getEffectiveGuideLevel(), getChallengeMobContext());
   renderChallenges();
@@ -1359,36 +1517,19 @@ guideJobSelect.addEventListener("change", renderGuide);
 guideSortSelect.addEventListener("change", renderGuide);
 guideSearchInput.addEventListener("input", renderGuide);
 
-splitMinTimeInput.addEventListener("input", () => renderSplitsTable());
-splitMinTimeInput.addEventListener("change", () => renderSplitsTable());
-splitSortSelect.addEventListener("change", () => renderSplitsTable());
-splitSearchInput.addEventListener("input", () => renderSplitsTable());
-splitOnlyKillsCheck.addEventListener("change", () => renderSplitsTable());
-
-function softResetSprint(): void {
+function splitSprintNow(): void {
+  if (state.mapId != null) {
+    timelineStore.splitNow(state.mapId, state.ch, db.maps);
+  }
   sessionModel.softReset();
   sprintStore.resetForNewSprint();
   feedView.clear();
-  feedView.add("Started new sprint (live connection & character state preserved)", "general");
-  renderSplitsTable();
+  feedView.add("Split sprint boundary on timeline (live connection & character state preserved)", "general");
+  if (!viewHistory.classList.contains("hidden")) timelineView.render();
   render();
 }
 
-softResetBtn.addEventListener("click", softResetSprint);
-
-exportSplitsBtn.addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(state.mapSplits, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `maplesprint-splits-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-});
-
-clearSplitsBtn.addEventListener("click", () => {
-  sessionModel.clearSplits();
-  renderSplitsTable();
-  renderGuide();
-});
+softResetBtn.addEventListener("click", splitSprintNow);
 
 dbSourceSelect.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.db, dbSourceSelect.value || DEFAULT_DB);
@@ -1477,8 +1618,9 @@ setInterval(() => {
 
 setInterval(() => void refreshEndpointStatus(), ENDPOINT_CONFIG.probeIntervalMs);
 
-renderSessionsPlanner();
+void loadClassicTables("./data/classic-tables.json");
 renderChallenges();
+timelineView.render();
 buildView.syncFromSnapshot();
 buildView.render();
 portfolioView.render();

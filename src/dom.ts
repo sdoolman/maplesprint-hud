@@ -40,11 +40,9 @@ export interface HudElementMap {
   viewHistory: HTMLElement;
   viewPlanner: HTMLElement;
   viewSetup: HTMLElement;
-  subTabSessions: HTMLButtonElement;
   subTabGuide: HTMLButtonElement;
   subTabBuild: HTMLButtonElement;
   subTabPortfolio: HTMLButtonElement;
-  viewSessions: HTMLElement;
   viewGuide: HTMLElement;
   viewBuild: HTMLElement;
   viewPortfolio: HTMLElement;
@@ -61,6 +59,10 @@ export interface HudElementMap {
   hudSprintEta: HTMLElement;
   hudPlanSprintBtn: HTMLButtonElement;
   hudClearSprintBtn: HTMLButtonElement;
+  hudGoalPopover: HTMLElement;
+  quickGoalType: HTMLSelectElement;
+  quickGoalValue: HTMLInputElement;
+  quickGoalStartBtn: HTMLButtonElement;
   hudSprintTrack: HTMLElement;
   hudSprintBar: HTMLElement;
   hudManageChallengesBtn: HTMLButtonElement;
@@ -84,6 +86,9 @@ export interface HudElementMap {
   mpSub: HTMLElement;
   mesos: HTMLElement;
   npcValueTag: HTMLElement;
+  netMesosPart: HTMLElement;
+  netDropsPart: HTMLElement;
+  netSupplyPart: HTMLElement;
   mesoSub: HTMLElement;
   suppliesUsed: HTMLElement;
   supplySpendTag: HTMLElement;
@@ -98,48 +103,34 @@ export interface HudElementMap {
   dropSub: HTMLElement;
   dropsBreakdown: HTMLElement;
 
-  // Target Sessions Planner
-  sprintMapContext: HTMLElement;
-  sprintTemplatesRow: HTMLElement;
-  sprintTypeSelect: HTMLSelectElement;
-  sprintValueLabel: HTMLElement;
-  sprintValueInput: HTMLInputElement;
-  sprintMobField: HTMLElement;
-  sprintMobSelect: HTMLSelectElement;
-  sprintPaceSelect: HTMLSelectElement;
-  sprintMixRow: HTMLElement;
-  sprintCompoundMode: HTMLSelectElement;
-  sprintSecondaryType: HTMLSelectElement;
-  sprintSecondaryValue: HTMLInputElement;
-  sprintCalcEstimate: HTMLElement;
-  startSprintBtn: HTMLButtonElement;
-
   // Challenges Board & Library
   challengesActiveZone: HTMLElement;
   challengesLibraryZone: HTMLElement;
   activeChallengesCount: HTMLElement;
   weeklySprintsTag: HTMLElement;
+  syncChallengesBtn: HTMLButtonElement;
+  resetChallengesSyncBtn: HTMLButtonElement;
   rerollAllChallengesBtn: HTMLButtonElement;
   clearChallengesBtn: HTMLButtonElement;
   challengesActiveList: HTMLElement;
   challengeCategoryFilter: HTMLSelectElement;
+  challengeConfigDrawer: HTMLElement;
   challengesLibraryList: HTMLElement;
 
-  // Best Maps
+  // Unified Map & Drop Finder
+  finderModeExpBtn: HTMLButtonElement;
+  finderModeDropBtn: HTMLButtonElement;
+  finderExpWrap: HTMLElement;
+  finderDropWrap: HTMLElement;
+  dropFinderRoot: HTMLElement;
   guideLevel: HTMLInputElement;
   guideJob: HTMLSelectElement;
   guideSort: HTMLSelectElement;
   guideSearch: HTMLInputElement;
   guideList: HTMLElement;
 
-  // Map Log
-  splitMinTime: HTMLInputElement;
-  splitSort: HTMLSelectElement;
-  splitSearch: HTMLInputElement;
-  splitOnlyKills: HTMLInputElement;
-  splitsTableBody: HTMLElement;
-  exportSplitsBtn: HTMLButtonElement;
-  clearSplitsBtn: HTMLButtonElement;
+  // Autonomous Sprints & Studio Timeline
+  timelineRoot: HTMLElement;
 
   // Build & Combat Simulator (R9)
   buildSyncBadge: HTMLElement;

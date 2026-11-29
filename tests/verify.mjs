@@ -15,8 +15,9 @@ import {
   renderSyncedGearHtml,
   simulateAgainstMob,
 } from "../web/js/combat-calc.js";
-import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
-import { compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
+import { CLASSIC_EXP_TABLE, JOB_NAMES, MAX_CLASSIC_LEVEL, base64ToBytes, classifyItemDrop, eligibleJobsForLevel, escapeHtml, formatCompact, formatDuration, matchesDropFilter, minLevelForJob, normalizeJobForLevel, resolveConsumableUnitCost } from "../web/js/constants.js";
+import { DropHunterStore, buildItemLookupUrls, rankMapsForDrop } from "../web/js/drop-hunter.js";
+import { ENDPOINT_CONFIG, buildWireGuardConfFilename, compareSemver, fetchWireGuardConf, probeEndpoint, sanitizeEndpointUrl } from "../web/js/endpoint.js";
 import { recordedRateForMap, renderGuideHtml, renderSplitsHtml, scoreMap } from "../web/js/guide.js";
 import { ICON_SOURCES, getIconSource, isIconSourceId } from "../web/js/icon-source.js";
 import { COZY_ATTRIBUTION, MARKET_SOURCES, getMarketSource, isMarketSourceId, normalizeCozyUsualPrices } from "../web/js/market-source.js";
@@ -29,6 +30,7 @@ import {
   SPRINT_TEMPLATES,
   SprintStore,
   buildChallengeLibrary,
+  calibrateChallengesToPace,
   createDefaultChallenges,
   createTargetSprint,
   estimateSession,
@@ -39,6 +41,7 @@ import {
   rerollChallenge,
   syncChallengesWithState,
 } from "../web/js/sprints.js";
+import { TimelineStore, computeTimeline } from "../web/js/timeline-model.js";
 
 const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
 const srcDir = path.join(rootDir, "src");
@@ -362,7 +365,7 @@ test("mob_kill and map-wide mob_damage do not pollute kills, lastMobId, feed, or
   assert.ok(!html.includes('id="manualLevelInput"') && !html.includes('id="charJob"'), "Live HUD character level/job must not be editable");
   assert.ok(!html.includes('id="quickSprintBtn"'), "Quick Sprint button must be removed");
   assert.match(html, /id="clearChallengesBtn"/, "Challenges tab must include Clear Board button");
-  assert.match(html, /<input id="splitMinTime" type="number"/, "Map Log min-time filter must be an open numerical input");
+  assert.match(html, /id="timelineRoot"/, "Sprints & Timeline tab must mount #timelineRoot");
   assert.match(mainJs, /Live stream active/, "mapLine must update when raw chunks are flowing prior to SetField");
   assert.match(sessionModelJs, /ev\.mob_id/, "exp_gain must consume decoder-attributed mob_id directly");
 });
@@ -466,10 +469,10 @@ test("R8 formula uses ±4 level window, inverse HP/EXP (max 35 at <=6), spatial 
   assert.match(tooLow, /No matching maps found/);
 });
 
-test("Phase 0 HUD: soft reset, per-mob kills, EXP detail, dmg/m, and filtered real-time Map Log work accurately", () => {
-  assert.match(mainJs, /function softResetSprint\(\)/);
-  const softResetBlock = mainJs.match(/function softResetSprint\(\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
-  assert.ok(!softResetBlock.includes("decoder.reset"), "Soft reset must not reset the live packet decoder");
+test("Phase 0/3 HUD: split sprint reset, per-mob kills, EXP detail, dmg/m, and filtered real-time Map Log work accurately", () => {
+  assert.match(mainJs, /function splitSprintNow\(\)/);
+  const softResetBlock = mainJs.match(/function splitSprintNow\(\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  assert.ok(!softResetBlock.includes("decoder.reset"), "Split sprint must not reset the live packet decoder");
   assert.ok(sessionModelJs.includes("this.state.damageDealt += Math.max(0, dmg)"), "exp_gain must update damageDealt for dmg/m");
   assert.ok(sessionModelJs.includes("this.state.killsByMob"), "SessionModel must track exact killsByMob");
   assert.ok(mainJs.includes("levelExpDetailEl.textContent"), "HUD must render EXP-to-next-level detail");
@@ -543,9 +546,10 @@ test("Phase 1 Target Sessions: expForPercentDelta, estimator split hint, and all
   assert.equal(allProg?.pct, 75);
 });
 
-test("Phase 1 Challenges, Plan Sprint Here CTA, 5-tab navigation, and Live Feed filters work accurately", () => {
+test("Phase 1/3 Challenges, Plan Sprint Here CTA, 3-way Planner navigation, and Live Feed filters work accurately", () => {
   const lib = buildChallengeLibrary(25, { mobId: 29, mobName: "Ligator" });
-  assert.ok(lib.some((c) => c.id === "ch_mob_29" && c.title.includes("Ligator")));
+  assert.equal(lib.length, 20, "Approved Top 20 challenge library must contain exactly 20 entries");
+  assert.ok(lib.some((c) => c.id === "ch_mob_hunt" && c.metric === "mob_kills" && c.mobId === 29 && c.title.includes("Ligator")));
 
   const active = createDefaultChallenges(25);
   assert.equal(active.length, 3);
@@ -553,15 +557,31 @@ test("Phase 1 Challenges, Plan Sprint Here CTA, 5-tab navigation, and Live Feed 
   assert.equal(rerolled.length, 3);
   assert.notEqual(rerolled[0].id, active[0].id);
 
-  // Sync completion detection
+  // Sync completion detection (defaults: +30% EXP, 1000 kills, 10 Equipment)
   const newlyDone = syncChallengesWithState(
     active,
-    { sessionExp: 0, kills: 100, mesos: 30_000, npcLootValue: 0, drops: 0, mapSplits: [] },
+    {
+      sessionExp: 0,
+      kills: 1000,
+      mesos: 30_000,
+      npcLootValue: 0,
+      drops: 10,
+      dropsByItem: { 1302000: 10 },
+      mapSplits: [],
+    },
     60_000,
     1
   );
-  assert.equal(newlyDone.length, 2); // kills 100 + mesos 25k
-  assert.equal(syncChallengesWithState(active, { sessionExp: 0, kills: 100, mesos: 30_000, npcLootValue: 0, drops: 0, mapSplits: [] }, 60_000, 1).length, 0);
+  assert.equal(newlyDone.length, 2); // 1000 kills + 10 Equipment
+  assert.equal(
+    syncChallengesWithState(
+      active,
+      { sessionExp: 0, kills: 1000, mesos: 30_000, npcLootValue: 0, drops: 10, dropsByItem: { 1302000: 10 }, mapSplits: [] },
+      60_000,
+      1
+    ).length,
+    0
+  );
 
   const hudChHtml = renderHudChallengesHtml(active);
   assert.match(hudChHtml, /hud-ch-item done/);
@@ -622,12 +642,15 @@ test("Phase 1 Challenges, Plan Sprint Here CTA, 5-tab navigation, and Live Feed 
   assert.match(guideHtml, /data-plan-map-id="10003090"/);
   assert.match(guideHtml, /Plan Sprint Here/);
 
-  // Option B 4-tab nav + Planner & Vault sub-tabs + corner Setup + feed filter chips
+  // Phase 3 4-tab nav + 3-way Planner & Vault sub-tabs (Map & Drop Finder | Build | Portfolio) + inline Goal Popover
   assert.match(html, /id="tabPlanner"/);
-  assert.match(html, /id="subTabSessions"/);
+  assert.ok(!html.includes('id="subTabSessions"'), "Separate Target Sprint sub-tab must be removed in Phase 3");
+  assert.match(html, /id="hudGoalPopover"/);
   assert.match(html, /id="subTabGuide"/);
   assert.match(html, /id="subTabBuild"/);
   assert.match(html, /id="subTabPortfolio"/);
+  assert.match(html, /id="finderModeExpBtn"/);
+  assert.match(html, /id="finderModeDropBtn"/);
   assert.match(html, /id="tabChallenges"/);
   assert.match(html, /id="feedFilters"/);
   assert.match(html, /data-feed-cat="challenges"/);
@@ -772,14 +795,24 @@ test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekl
   assert.equal(mid.sprintJustCompleted, null);
   assert.equal(mid.newlyCompletedChallenges.length, 0);
 
-  // Complete sprint + 100-kill & 25k-meso default challenges
-  const done = store.evaluateAndSync({ kills: 100, sessionExp: 0, mesos: 30_000, npcLootValue: 0, drops: 0, mapSplits: [] }, 120_000, { kpm: 20 }, 110_000);
+  // Complete sprint + 1,000-kill & 10-Equipment default challenges
+  const done = store.evaluateAndSync(
+    { kills: 1000, sessionExp: 0, mesos: 30_000, npcLootValue: 0, drops: 10, dropsByItem: { 1302000: 10 }, mapSplits: [] },
+    120_000,
+    { kpm: 20 },
+    110_000
+  );
   assert.ok(done.sprintJustCompleted !== null);
   assert.equal(store.getWeeklySprintCount(110_000), 1);
   assert.equal(done.newlyCompletedChallenges.length, 2);
 
   // Second tick does NOT double-fire completion or double-count history
-  const repeat = store.evaluateAndSync({ kills: 105, sessionExp: 0, mesos: 30_000, npcLootValue: 0, drops: 0, mapSplits: [] }, 125_000, { kpm: 20 }, 115_000);
+  const repeat = store.evaluateAndSync(
+    { kills: 1005, sessionExp: 0, mesos: 30_000, npcLootValue: 0, drops: 10, dropsByItem: { 1302000: 10 }, mapSplits: [] },
+    125_000,
+    { kpm: 20 },
+    115_000
+  );
   assert.equal(repeat.sprintJustCompleted, null);
   assert.equal(store.getWeeklySprintCount(115_000), 1);
   assert.equal(repeat.newlyCompletedChallenges.length, 0);
@@ -791,12 +824,12 @@ test("SprintStore (MVC Store): persistence, single-fire sprint completion, weekl
 
   // Pin appends up to maxActiveChallenges (10) and rejects duplicates; unpin removes cleanly
   assert.equal(SPRINT_CONFIG.maxActiveChallenges, 10);
-  assert.equal(reloaded.pinChallenge("ch_drops_30", 25), true);
-  assert.equal(reloaded.pinChallenge("ch_drops_30", 25), false);
+  assert.equal(reloaded.pinChallenge("ch_scrolls_3", 25), true);
+  assert.equal(reloaded.pinChallenge("ch_scrolls_3", 25), false);
   assert.equal(reloaded.activeChallenges.length, 4);
-  assert.ok(reloaded.activeChallenges.some((c) => c.id === "ch_drops_30"));
-  assert.equal(reloaded.unpinChallenge("ch_drops_30"), true);
-  assert.equal(reloaded.unpinChallenge("ch_drops_30"), false);
+  assert.ok(reloaded.activeChallenges.some((c) => c.id === "ch_scrolls_3"));
+  assert.equal(reloaded.unpinChallenge("ch_scrolls_3"), true);
+  assert.equal(reloaded.unpinChallenge("ch_scrolls_3"), false);
   assert.equal(reloaded.activeChallenges.length, 3);
 
   // Reroll all maintains distinct challenges
@@ -1132,4 +1165,179 @@ test("Phase 2 (R12): PortfolioStore stays disarmed by default, records armed sto
   );
   assert.match(histHtml, /\+12\.4% \(7d\)/);
   assert.match(histHtml, /pf-spark-svg/);
+});
+
+test("Phase 3 Infra: private default port 47821, WireGuard-legal ms_HHMMSS.conf filename, and externalized classic-tables.json", () => {
+  assert.equal(ENDPOINT_CONFIG.defaultUrl, "http://127.0.0.1:47821");
+  assert.equal(ENDPOINT_CONFIG.legacyDefaultUrl, "http://127.0.0.1:8080");
+  const relayMain = readFileSync(path.join(rootDir, "relay/main.go"), "utf8");
+  assert.match(relayMain, /127\.0\.0\.1:47821/, "Go relay default HTTPAddr must be 127.0.0.1:47821");
+
+  const fname = buildWireGuardConfFilename(new Date("2026-11-29T14:05:09Z"));
+  assert.match(fname, /^ms_\d{6}\.conf$/, "WireGuard conf filename must match ms_HHMMSS.conf");
+  const tunnelName = fname.replace(/\.conf$/, "");
+  assert.ok(tunnelName.length <= 15 && /^[a-zA-Z0-9_=+.-]+$/.test(tunnelName), "Tunnel name must satisfy WireGuard Windows 15-char ASCII rule");
+
+  const tablesPath = path.join(webDir, "data/classic-tables.json");
+  assert.ok(existsSync(tablesPath), "web/data/classic-tables.json must exist");
+  const tables = JSON.parse(readFileSync(tablesPath, "utf8"));
+  assert.equal(tables.expTable.length, 100);
+  assert.equal(tables.expTable[50], CLASSIC_EXP_TABLE[50]);
+  assert.equal(tables.jobs["230"], "Cleric");
+});
+
+test("Phase 3 Autonomous Timeline: auto-sprint promotion, quick pot-run grace merge, idle gap, and non-destructive merge/split/exclude", () => {
+  const storage = createMemoryStorage();
+  const store = new TimelineStore({ storage });
+  const maps = {
+    10003090: { name: "Swamp I", street: "Warning Street", isTown: false },
+    103000000: { name: "Kerning City", street: "Victoria", isTown: true },
+    102020300: { name: "Wild Boar Land", street: "Perion", isTown: false },
+  };
+  const t0 = 1_700_000_000_000;
+
+  // Hunt at Swamp I (12 kills over 60s -> qualifies via minKills=10)
+  store.onMapEnter(10003090, 5, maps, t0);
+  for (let i = 0; i < 12; i++) {
+    store.recordTelemetry(10003090, 5, maps, { exp: 500, kills: 1, mobId: 18, mesos: 120, active: true }, t0 + i * 5_000);
+  }
+  // Brief 30s Kerning City pot run (within default 90s returnGraceSecs -> absorbed into Swamp I sprint!)
+  store.onMapEnter(103000000, 5, maps, t0 + 65_000);
+  store.onMapEnter(10003090, 5, maps, t0 + 95_000);
+  for (let i = 0; i < 6; i++) {
+    store.recordTelemetry(10003090, 5, maps, { exp: 500, kills: 1, mobId: 18, mesos: 100, active: true }, t0 + 100_000 + i * 5_000);
+  }
+  // 10-minute idle gap -> explicit idle block + new sprint at Wild Boar Land
+  const t2 = t0 + 12 * 60_000;
+  store.onMapEnter(102020300, 5, maps, t2);
+  for (let i = 0; i < 15; i++) {
+    store.recordTelemetry(102020300, 5, maps, { exp: 800, kills: 1, mobId: 2230101, mesos: 200, active: true }, t2 + i * 5_000);
+  }
+
+  const computed = store.compute(t2 + 10 * 60_000);
+  assert.equal(computed.sprints.length, 2, "Quick pot-run must merge into Swamp I, leaving 2 distinct sprints");
+  assert.ok(computed.blocks.some((b) => b.kind === "idle"), "10m gap must produce an explicit idle gap block");
+  assert.equal(computed.sprints[0].kills, 18);
+
+  // Non-destructive exclude & restore
+  const firstId = computed.sprints[0].id;
+  assert.equal(store.toggleExcludeBlock(firstId, t2 + 10 * 60_000), true);
+  assert.equal(store.compute(t2 + 10 * 60_000).sprints.length, 1);
+  store.resetEdits();
+  assert.equal(store.compute(t2 + 10 * 60_000).sprints.length, 2);
+
+  // Merge adjacent sprints across idle gap & split back
+  assert.equal(store.mergeBlockWithNext(firstId, t2 + 10 * 60_000), true);
+  assert.equal(store.compute(t2 + 10 * 60_000).sprints.length, 1);
+  const mergedId = store.compute(t2 + 10 * 60_000).sprints[0].id;
+  assert.equal(store.splitBlock(mergedId, t2 + 10 * 60_000), true);
+  assert.ok(store.compute(t2 + 10 * 60_000).sprints.length >= 2);
+
+  // Configurable Auto-Sprint rules recalibrate live
+  store.resetEdits();
+  store.setRules({ minKills: 50, minActiveMins: 30 });
+  assert.equal(store.compute(t2 + 10 * 60_000).sprints.length, 0);
+  store.setRules({ minKills: 10, minActiveMins: 2 });
+  const pace = store.getPaceProfile(t2 + 10 * 60_000);
+  assert.equal(pace.hasData, true);
+  assert.ok(pace.xph > 0 && pace.kpm > 0);
+});
+
+test("Phase 3 Guided Drop Hunting: Henesys/MeowDB lookup URLs, manual mob tagging persistence, and Build-aware map ranking", () => {
+  const urls = buildItemLookupUrls(2040804);
+  assert.equal(urls.henesys, "https://henesys.gg/items/2040804");
+  assert.equal(urls.meowdb, "https://meowdb.com/msclassic/items/2040804");
+
+  const storage = createMemoryStorage();
+  const dh = new DropHunterStore({ storage });
+  dh.addMobToItem(2040804, 2230101);
+  const reloaded = new DropHunterStore({ storage });
+  assert.deepEqual(reloaded.getMobIds(2040804), [2230101]);
+
+  const mobs = {
+    2230101: { name: "Wild Boar", level: 25, exp: 42, hp: 550, pad: 80, pdd: 35, mdd: 30, acc: 50, eva: 8, undead: false },
+    100100: { name: "Snail", level: 1, exp: 3, hp: 8, pad: 10, pdd: 0, mdd: 0, acc: 10, eva: 0, undead: false },
+  };
+  const guideMaps = [
+    {
+      mapId: 102020300,
+      name: "Wild Boar Land",
+      street: "Perion",
+      avgLevel: 25,
+      avgExp: 42,
+      totalSpawns: 20,
+      spatialDensity: 18,
+      mobs: [{ id: 2230101, name: "Wild Boar", level: 25, exp: 42, hp: 550, count: 20 }],
+    },
+    {
+      mapId: 102020100,
+      name: "Mixed Trail",
+      street: "Perion",
+      avgLevel: 20,
+      avgExp: 25,
+      totalSpawns: 20,
+      spatialDensity: 6,
+      mobs: [
+        { id: 2230101, name: "Wild Boar", level: 25, exp: 42, hp: 550, count: 4 },
+        { id: 100100, name: "Snail", level: 1, exp: 3, hp: 8, count: 16 },
+      ],
+    },
+  ];
+  const buildInput = buildInputFromSnapshot(null, 30, 130, 1200, {}, {});
+  const ranked = rankMapsForDrop([2230101], guideMaps, mobs, buildInput, null);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].mapId, 102020300, "Pure 100% Wild Boar high-density map must outrank diluted mixed map");
+  assert.equal(ranked[0].targetSharePct, 100);
+  assert.ok(ranked[0].score > ranked[1].score);
+});
+
+test("Phase 3 3-Part Net Balance (FM+NPC), Drop Classification, and Top 20 Pace Calibration", () => {
+  assert.equal(classifyItemDrop(1302000).isEquip, true);
+  assert.equal(classifyItemDrop(2040804).isScroll, true);
+  assert.equal(classifyItemDrop(4010000).isOre, true);
+  assert.equal(matchesDropFilter(2040804, "scrolls", 1_500_000), true);
+  assert.equal(matchesDropFilter(2040804, "valuable", 1_500_000, 250_000), true);
+  assert.equal(matchesDropFilter(4000000, "equips", 10), false);
+
+  const model = new SessionModel({ storage: createMemoryStorage() });
+  const catalog = {
+    maps: { 102020300: { name: "Wild Boar Land", street: "Perion" } },
+    mobs: { 2230101: { name: "Wild Boar", level: 25, exp: 42, hp: 550, undead: false } },
+    items: {
+      2040804: { name: "Gloves ATT 60%", price: 1 },
+      2000000: { name: "Red Potion", price: 25 },
+      1302000: { name: "Sword", price: 500 },
+    },
+  };
+  const market = { 2040804: { usual: 2_000_000 } };
+  model.setCustomItemCost(2000000, 50, market);
+  model.applyEvent({ type: "map_change", map_id: 102020300, channel: 1, ts: 1_000 }, catalog, market);
+  model.applyEvent({ type: "meso_loot", amount: 10_000, ts: 2_000 }, catalog, market);
+  model.applyEvent({ type: "item_loot", item_id: 2040804, qty: 1, ts: 3_000 }, catalog, market);
+  model.applyEvent({ type: "item_loot", item_id: 1302000, qty: 2, ts: 4_000 }, catalog, market);
+  model.applyEvent({ type: "item_used", item_id: 2000000, qty: 10, ts: 5_000 }, catalog, market);
+
+  const bal = model.getNetBalanceBreakdown(market, catalog.items);
+  assert.equal(bal.hasFmPricing, true);
+  assert.equal(bal.mesos, 10_000);
+  assert.equal(bal.dropsValue, 2_001_000); // 2M FM scroll + 2x500 NPC sword
+  assert.equal(bal.supplyCost, 500); // 10x50 custom Red Potion
+  assert.equal(bal.net, 2_010_500);
+  assert.equal(model.state.equipsLooted, 2);
+  assert.equal(model.state.scrollsLooted, 1);
+  assert.equal(model.state.maxSingleDropValue, 2_000_000);
+
+  // Sync to My Pace calibrates pace-sensitive Top 20 challenges cleanly
+  const baseLib = buildChallengeLibrary(35);
+  const calibrated = calibrateChallengesToPace(
+    baseLib,
+    { hasData: true, xph: 120_000, kpm: 40, netMph: 200_000, grossMph: 260_000, dmgPerMin: 500, sprintsCount: 4 },
+    35
+  );
+  const speedrun = calibrated.find((c) => c.id === "ch_pace_xph");
+  const frenzy = calibrated.find((c) => c.id === "ch_pace_kpm");
+  assert.ok(speedrun && speedrun.metric === "pace_xph" && speedrun.minXph >= 135_000);
+  assert.ok(frenzy && frenzy.metric === "pace_kpm" && frenzy.minKpm === 46);
+  // Fixed challenge stays untouched
+  assert.equal(calibrated.find((c) => c.id === "ch_level_up")?.target, 1);
 });

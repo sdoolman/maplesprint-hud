@@ -6,7 +6,7 @@
 //
 // Design principles:
 //   - 100% Open-Source & Auditable: No game packet decoding or proprietary logic lives here.
-//   - Loopback-Only API (127.0.0.1:8080): Never exposes ports to the public internet and
+//   - Loopback-Only API (default 127.0.0.1:47821): Never exposes ports to the public internet and
 //     never triggers Windows Defender Firewall prompts.
 //   - Physical NIC Binding: Outbound connections bind directly to your physical Wi-Fi/LAN IP
 //     so traffic on a single Windows PC never loops back into the WireGuard tunnel.
@@ -89,7 +89,7 @@ func DefaultRelayConfig() RelayConfig {
 		PrevLogSfx:  prevLogSuffix,
 		IfaceName:   "wg0",
 		ListenUDP:   "127.0.0.1:51820",
-		HTTPAddr:    "127.0.0.1:8080",
+		HTTPAddr:    "127.0.0.1:47821",
 		WGSubnet:    "10.66.66.0/24",
 		HUDURL:      "https://sdoolman.github.io/maplesprint-hud/",
 		SportMin:    8484,

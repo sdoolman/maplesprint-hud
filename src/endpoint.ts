@@ -1,5 +1,6 @@
 export const ENDPOINT_CONFIG = Object.freeze({
-  defaultUrl: "http://127.0.0.1:8080",
+  defaultUrl: "http://127.0.0.1:47821",
+  legacyDefaultUrl: "http://127.0.0.1:8080",
   defaultWgPort: 51820,
   statusPath: "/status",
   confPath: "/MapleSprint.conf",
@@ -8,6 +9,12 @@ export const ENDPOINT_CONFIG = Object.freeze({
   minReconnectMs: 1500,
   maxReconnectMs: 15000,
 });
+
+/** Returns a WireGuard-legal unique filename (<=15 chars, [a-z0-9_], zero spaces/parens). */
+export function buildWireGuardConfFilename(now: Date = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `ms_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.conf`;
+}
 
 export type EndpointUrlResult =
   | { ok: true; httpBase: string; wsUrl: string }

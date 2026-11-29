@@ -3,6 +3,7 @@ import {
   CLASSIC_EXP_TABLE,
   MAX_CLASSIC_LEVEL,
   ROLLING_WINDOW_MS,
+  classifyItemDrop,
   normalizeJobForLevel,
   resolveConsumableUnitCost,
 } from "./constants.js";
@@ -11,6 +12,7 @@ import type {
   CharBuildSnapshot,
   FeedItemDescriptor,
   InitPayload,
+  ItemRecord,
   LevelProgress,
   MapSplit,
   MeasuredRates,
@@ -77,12 +79,20 @@ export function createSessionState(
     lastMobId: null,
     mesos: 0,
     npcLootValue: 0,
+    fmLootValue: 0,
     consumablesUsed: 0,
     consumedByItem: {},
     lastUsedItemId: null,
     customItemCosts: {},
     drops: 0,
     dropsByItem: {},
+    equipsLooted: 0,
+    scrollsLooted: 0,
+    oresLooted: 0,
+    valuableDropsLooted: 0,
+    maxSingleDropValue: 0,
+    levelsGained: 0,
+    deaths: 0,
     lastItemId: null,
     hp: null,
     mp: null,
@@ -123,11 +133,19 @@ interface PersistedLiveSnapshot {
   lastMobId: number | null;
   mesos: number;
   npcLootValue: number;
+  fmLootValue?: number;
   consumablesUsed?: number;
   consumedByItem?: Record<number, number>;
   lastUsedItemId?: number | null;
   drops: number;
   dropsByItem: Record<number, number>;
+  equipsLooted?: number;
+  scrollsLooted?: number;
+  oresLooted?: number;
+  valuableDropsLooted?: number;
+  maxSingleDropValue?: number;
+  levelsGained?: number;
+  deaths?: number;
   lastItemId: number | null;
   hp: number | null;
   mp: number | null;
@@ -146,6 +164,30 @@ interface PersistedLiveSnapshot {
   charBuild?: CharBuildSnapshot | null;
 }
 
+export interface TimelineEventDelta {
+  mapId: number | null;
+  channel: number | null;
+  mapChanged?: boolean;
+  exp?: number;
+  kills?: number;
+  mobId?: number | null;
+  mesos?: number;
+  dropsValue?: number;
+  supplyCost?: number;
+  drops?: number;
+  damageTaken?: number;
+  active?: boolean;
+  ts: number;
+}
+
+export interface NetBalanceBreakdown {
+  net: number;
+  mesos: number;
+  dropsValue: number;
+  supplyCost: number;
+  hasFmPricing: boolean;
+}
+
 export interface ApplyEventResult {
   feed: FeedItemDescriptor[];
   mpDeltaText: string | null;
@@ -154,6 +196,7 @@ export interface ApplyEventResult {
   jobChanged: boolean;
   buildUpdated: boolean;
   storageTransfer: { action: "deposit" | "withdraw"; itemId: number; qty: number; ts: number } | null;
+  timelineDelta: TimelineEventDelta | null;
 }
 
 /**
@@ -210,12 +253,20 @@ export class SessionModel {
     this.state.lastMobId = snap.lastMobId ?? null;
     this.state.mesos = Number(snap.mesos) || 0;
     this.state.npcLootValue = Number(snap.npcLootValue) || 0;
+    this.state.fmLootValue = Number(snap.fmLootValue) || 0;
     this.state.consumablesUsed = Number(snap.consumablesUsed) || 0;
     this.state.consumedByItem =
       snap.consumedByItem && typeof snap.consumedByItem === "object" ? snap.consumedByItem : {};
     this.state.lastUsedItemId = snap.lastUsedItemId ?? null;
     this.state.drops = Number(snap.drops) || 0;
     this.state.dropsByItem = snap.dropsByItem && typeof snap.dropsByItem === "object" ? snap.dropsByItem : {};
+    this.state.equipsLooted = Number(snap.equipsLooted) || 0;
+    this.state.scrollsLooted = Number(snap.scrollsLooted) || 0;
+    this.state.oresLooted = Number(snap.oresLooted) || 0;
+    this.state.valuableDropsLooted = Number(snap.valuableDropsLooted) || 0;
+    this.state.maxSingleDropValue = Number(snap.maxSingleDropValue) || 0;
+    this.state.levelsGained = Number(snap.levelsGained) || 0;
+    this.state.deaths = Number(snap.deaths) || 0;
     this.state.lastItemId = snap.lastItemId ?? null;
     this.state.hp = snap.hp ?? null;
     this.state.mp = snap.mp ?? null;
@@ -256,11 +307,19 @@ export class SessionModel {
       lastMobId: this.state.lastMobId,
       mesos: this.state.mesos,
       npcLootValue: this.state.npcLootValue,
+      fmLootValue: this.state.fmLootValue || 0,
       consumablesUsed: this.state.consumablesUsed,
       consumedByItem: this.state.consumedByItem,
       lastUsedItemId: this.state.lastUsedItemId,
       drops: this.state.drops,
       dropsByItem: this.state.dropsByItem,
+      equipsLooted: this.state.equipsLooted || 0,
+      scrollsLooted: this.state.scrollsLooted || 0,
+      oresLooted: this.state.oresLooted || 0,
+      valuableDropsLooted: this.state.valuableDropsLooted || 0,
+      maxSingleDropValue: this.state.maxSingleDropValue || 0,
+      levelsGained: this.state.levelsGained || 0,
+      deaths: this.state.deaths || 0,
       lastItemId: this.state.lastItemId,
       hp: this.state.hp,
       mp: this.state.mp,
@@ -358,8 +417,61 @@ export class SessionModel {
     return total;
   }
 
-  public getNetProfit(marketPrices: Readonly<Record<number, { usual: number }>> = {}): number {
-    return this.state.mesos + this.state.npcLootValue - this.getSupplyCost(marketPrices);
+  public getDropsValue(
+    marketPrices: Readonly<Record<number, { usual: number }>> = {},
+    catalogItems?: Readonly<Record<number, Pick<ItemRecord, "price">>>
+  ): { value: number; hasFmPricing: boolean } {
+    const entries = Object.entries(this.state.dropsByItem || {});
+    if (entries.length === 0) {
+      return { value: this.state.npcLootValue || 0, hasFmPricing: false };
+    }
+    let total = 0;
+    let hasFmPricing = false;
+    let usedCatalog = false;
+    for (const [idStr, qtyRaw] of entries) {
+      const qty = Number(qtyRaw) || 0;
+      if (qty <= 0) continue;
+      const id = Number(idStr);
+      const fmUnit = marketPrices[id]?.usual;
+      if (typeof fmUnit === "number" && Number.isFinite(fmUnit) && fmUnit > 0) {
+        total += Math.round(fmUnit) * qty;
+        hasFmPricing = true;
+      } else if (catalogItems) {
+        usedCatalog = true;
+        const npcUnit = catalogItems[id]?.price ?? 0;
+        if (npcUnit > 0) total += Math.round(npcUnit) * qty;
+      }
+    }
+    if (!hasFmPricing && !usedCatalog) {
+      return { value: this.state.npcLootValue || 0, hasFmPricing: false };
+    }
+    if (hasFmPricing && !catalogItems) {
+      return { value: Math.max(total, this.state.npcLootValue || 0), hasFmPricing: true };
+    }
+    return { value: total, hasFmPricing };
+  }
+
+  public getNetBalanceBreakdown(
+    marketPrices: Readonly<Record<number, { usual: number }>> = {},
+    catalogItems?: Readonly<Record<number, Pick<ItemRecord, "price">>>
+  ): NetBalanceBreakdown {
+    const mesos = this.state.mesos || 0;
+    const drops = this.getDropsValue(marketPrices, catalogItems);
+    const supplyCost = this.getSupplyCost(marketPrices);
+    return {
+      net: mesos + drops.value - supplyCost,
+      mesos,
+      dropsValue: drops.value,
+      supplyCost,
+      hasFmPricing: drops.hasFmPricing,
+    };
+  }
+
+  public getNetProfit(
+    marketPrices: Readonly<Record<number, { usual: number }>> = {},
+    catalogItems?: Readonly<Record<number, Pick<ItemRecord, "price">>>
+  ): number {
+    return this.getNetBalanceBreakdown(marketPrices, catalogItems).net;
   }
 
   public setCustomItemCost(
@@ -554,11 +666,19 @@ export class SessionModel {
     this.state.lastMobId = null;
     this.state.mesos = 0;
     this.state.npcLootValue = 0;
+    this.state.fmLootValue = 0;
     this.state.consumablesUsed = 0;
     this.state.consumedByItem = {};
     this.state.lastUsedItemId = null;
     this.state.drops = 0;
     this.state.dropsByItem = {};
+    this.state.equipsLooted = 0;
+    this.state.scrollsLooted = 0;
+    this.state.oresLooted = 0;
+    this.state.valuableDropsLooted = 0;
+    this.state.maxSingleDropValue = 0;
+    this.state.levelsGained = 0;
+    this.state.deaths = 0;
     this.state.lastItemId = null;
     this.state.damageTaken = 0;
     this.state.damageDealt = 0;
@@ -635,9 +755,10 @@ export class SessionModel {
     let jobChanged = false;
     let buildUpdated = false;
     let storageTransfer: ApplyEventResult["storageTransfer"] = null;
+    let timelineDelta: TimelineEventDelta | null = null;
 
     if (!ev || !ev.type) {
-      return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
+      return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer, timelineDelta };
     }
     const evTs = ev.ts || Date.now();
 
@@ -646,13 +767,13 @@ export class SessionModel {
         if (typeof ev.mob_id === "number") {
           this.stagePendingKill(ev.mob_id, evTs);
         }
-        return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
+        return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer, timelineDelta };
       }
 
       case "exp_gain": {
         const gain = Number(ev.gain) || 0;
         if (!Number.isSafeInteger(gain) || Math.abs(gain) > SESSION_CONFIG.maxSingleExpGain) {
-          return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
+          return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer, timelineDelta };
         }
         this.state.events++;
         this.recordActiveTime(evTs);
@@ -688,7 +809,8 @@ export class SessionModel {
           this.state.killsByMob[mobKey] = { count: prev.count + 1, exp: prev.exp + gain };
           this.state.expWindow.push({ ts: evTs, gain });
         }
-        const split = this.ensureCurrentSplit(ev.map_id ?? this.state.mapId, this.state.ch, evTs);
+        const mapIdForSplit = ev.map_id ?? this.state.mapId;
+        const split = this.ensureCurrentSplit(mapIdForSplit, this.state.ch, evTs);
         if (split) {
           split.exp_gained += gain;
           if (gain > 0) {
@@ -700,6 +822,15 @@ export class SessionModel {
           }
           splitUpdated = true;
         }
+        timelineDelta = {
+          mapId: mapIdForSplit,
+          channel: this.state.ch,
+          exp: gain,
+          kills: gain > 0 ? 1 : 0,
+          mobId,
+          active: true,
+          ts: evTs,
+        };
         this.saveSplits();
         feed.push({
           text:
@@ -714,9 +845,13 @@ export class SessionModel {
 
       case "char_stats": {
         this.state.events++;
+        const prevLevel = this.state.level;
         const prog = this.setCharacterProgression(ev.level, ev.job);
         levelChanged = prog.levelChanged;
         jobChanged = prog.jobChanged;
+        if (prevLevel !== null && this.state.level !== null && this.state.level > prevLevel) {
+          this.state.levelsGained = (this.state.levelsGained || 0) + (this.state.level - prevLevel);
+        }
         this.updateBaseVitalsMax(ev.max_hp, ev.max_mp);
         this.syncEffectiveVitalsMax();
         if (typeof ev.total_exp === "number" && ev.total_exp >= 0) this.state.totalExp = ev.total_exp;
@@ -725,16 +860,30 @@ export class SessionModel {
 
       case "hp_mp": {
         this.state.events++;
+        const prevHp = this.state.hp;
         if (ev.hp != null) this.state.hp = ev.hp;
         if (ev.mp != null) this.state.mp = ev.mp;
+        if (ev.hp === 0 && (prevHp === null || prevHp > 0)) {
+          this.state.deaths = (this.state.deaths || 0) + 1;
+        }
         this.updateBaseVitalsMax(ev.max_hp, ev.max_mp);
         this.syncEffectiveVitalsMax();
-        if (ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0)) {
+        const isActiveCombat = Boolean(ev.damage_taken || (typeof ev.mp_delta === "number" && ev.mp_delta < 0));
+        if (isActiveCombat) {
           this.recordActiveTime(evTs);
         }
         if (ev.damage_taken) {
           this.state.damageTaken += ev.damage_taken;
           feed.push({ text: `Took ${ev.damage_taken} dmg (HP ${ev.hp ?? "?"})`, category: "kills" });
+        }
+        if (isActiveCombat && this.state.mapId != null) {
+          timelineDelta = {
+            mapId: this.state.mapId,
+            channel: this.state.ch,
+            damageTaken: ev.damage_taken || 0,
+            active: true,
+            ts: evTs,
+          };
         }
         if (ev.mp_delta) mpDeltaText = `${ev.mp_delta > 0 ? "+" : ""}${ev.mp_delta} MP`;
         break;
@@ -746,6 +895,15 @@ export class SessionModel {
         if (ev.channel != null) this.state.ch = ev.channel;
         this.ensureCurrentSplit(ev.map_id, ev.channel, evTs);
         splitUpdated = true;
+        if (ev.map_id != null) {
+          timelineDelta = {
+            mapId: ev.map_id,
+            channel: ev.channel ?? this.state.ch,
+            mapChanged: true,
+            active: false,
+            ts: evTs,
+          };
+        }
         const m = ev.map_id != null ? catalog.maps[ev.map_id] : null;
         feed.push({
           text: `Entered ${m ? m.name : `Map #${ev.map_id ?? "?"}`} (Ch. ${ev.channel ?? "?"})`,
@@ -763,17 +921,46 @@ export class SessionModel {
         this.state.dropsByItem[itemId] = (this.state.dropsByItem[itemId] || 0) + qty;
         this.state.lastItemId = itemId;
         const it = catalog.items[itemId];
-        const npcPrice = it && typeof it.price === "number" ? it.price * qty : 0;
+        const npcUnit = it && typeof it.price === "number" && it.price > 0 ? it.price : 0;
+        const fmUnit = marketPrices[itemId]?.usual && marketPrices[itemId].usual > 0 ? Math.round(marketPrices[itemId].usual) : 0;
+        const effectiveUnit = fmUnit > 0 ? fmUnit : npcUnit;
+        const npcPrice = npcUnit * qty;
+        const effectiveTotal = effectiveUnit * qty;
         this.state.npcLootValue += npcPrice;
+        if (fmUnit > 0) this.state.fmLootValue = (this.state.fmLootValue || 0) + fmUnit * qty;
+
+        const cls = classifyItemDrop(itemId, effectiveUnit);
+        if (cls.isEquip) this.state.equipsLooted = (this.state.equipsLooted || 0) + qty;
+        if (cls.isScroll) this.state.scrollsLooted = (this.state.scrollsLooted || 0) + qty;
+        if (cls.isOre) this.state.oresLooted = (this.state.oresLooted || 0) + qty;
+        if (cls.isValuable) this.state.valuableDropsLooted = (this.state.valuableDropsLooted || 0) + qty;
+        if (effectiveUnit > (this.state.maxSingleDropValue || 0)) {
+          this.state.maxSingleDropValue = effectiveUnit;
+        }
+
         const split = this.ensureCurrentSplit(this.state.mapId, this.state.ch, evTs);
         if (split) {
           split.drops += qty;
-          split.mesos_gained += npcPrice;
+          split.mesos_gained += effectiveTotal;
           splitUpdated = true;
         }
+        timelineDelta = {
+          mapId: this.state.mapId,
+          channel: this.state.ch,
+          drops: qty,
+          dropsValue: effectiveTotal,
+          active: true,
+          ts: evTs,
+        };
         this.saveSplits();
+        const priceNote =
+          fmUnit > 0
+            ? ` (+${(fmUnit * qty).toLocaleString()} FM)`
+            : npcPrice > 0
+            ? ` (+${npcPrice.toLocaleString()} NPC)`
+            : "";
         feed.push({
-          text: `Loot: ${it ? it.name : `Item #${itemId}`} x${qty}${npcPrice > 0 ? ` (+${npcPrice.toLocaleString()} NPC)` : ""}`,
+          text: `Loot: ${it ? it.name : `Item #${itemId}`} x${qty}${priceNote}`,
           category: "drops",
         });
         break;
@@ -789,6 +976,13 @@ export class SessionModel {
           split.mesos_gained += amount;
           splitUpdated = true;
         }
+        timelineDelta = {
+          mapId: this.state.mapId,
+          channel: this.state.ch,
+          mesos: amount,
+          active: true,
+          ts: evTs,
+        };
         this.saveSplits();
         feed.push({ text: `+${amount.toLocaleString()} mesos`, category: "mesos" });
         break;
@@ -810,6 +1004,13 @@ export class SessionModel {
           split.supply_cost = (split.supply_cost || 0) + totalCost;
           splitUpdated = true;
         }
+        timelineDelta = {
+          mapId: this.state.mapId,
+          channel: this.state.ch,
+          supplyCost: totalCost,
+          active: false,
+          ts: evTs,
+        };
         this.saveSplits();
         const it = catalog.items[itemId];
         feed.push({
@@ -821,9 +1022,13 @@ export class SessionModel {
 
       case "char_build": {
         this.state.events++;
+        const prevLevel = this.state.level;
         const prog = this.setCharacterProgression(ev.level, ev.job);
         levelChanged = prog.levelChanged;
         jobChanged = prog.jobChanged;
+        if (prevLevel !== null && this.state.level !== null && this.state.level > prevLevel) {
+          this.state.levelsGained = (this.state.levelsGained || 0) + (this.state.level - prevLevel);
+        }
         this.state.charBuild = {
           syncedAt: evTs,
           level: this.state.level ?? (typeof ev.level === "number" ? ev.level : null),
@@ -854,6 +1059,6 @@ export class SessionModel {
     }
 
     this.saveLiveSnapshot();
-    return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer };
+    return { feed, mpDeltaText, splitUpdated, levelChanged, jobChanged, buildUpdated, storageTransfer, timelineDelta };
   }
 }

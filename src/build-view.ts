@@ -19,7 +19,7 @@ import {
 } from "./combat-calc.js";
 import { escapeHtml, formatCompact } from "./constants.js";
 import { getEl } from "./dom.js";
-import type { CatalogData, CharBuildSnapshot } from "./types.js";
+import type { CatalogData, CharBuildSnapshot, SkillRecord } from "./types.js";
 
 export interface BuildControllerDeps {
   getCatalog: () => CatalogData;
@@ -383,5 +383,11 @@ export class BuildViewController {
         `;
       })
       .join("");
+  }
+
+  public getCombatContext(): { buildInput: CombatBuildInput; skill: SkillRecord | null } {
+    const cat = this.deps.getCatalog();
+    const skill = this.build.skillId > 0 ? cat.skills[this.build.skillId] ?? null : null;
+    return { buildInput: { ...this.build, buffs: { ...this.build.buffs } }, skill };
   }
 }

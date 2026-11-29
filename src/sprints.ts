@@ -1,11 +1,23 @@
-import { CLASSIC_EXP_TABLE, MAX_CLASSIC_LEVEL, escapeHtml, formatCompact, formatDuration } from "./constants.js";
+import {
+  CLASSIC_EXP_TABLE,
+  DEFAULT_VALUABLE_DROP_MIN,
+  DROP_FILTER_LABELS,
+  MAX_CLASSIC_LEVEL,
+  escapeHtml,
+  formatCompact,
+  formatDuration,
+  matchesDropFilter,
+} from "./constants.js";
 import { categoryIconSvg, iconSvg } from "./icons.js";
 import { loadJson, saveJson } from "./session-model.js";
+import type { PaceCalibrationProfile } from "./timeline-model.js";
 import { assertNever } from "./types.js";
 import type {
   ActiveChallenge,
   ChallengeMobContext,
   ChallengeTemplate,
+  DropFilterKind,
+  ItemRecord,
   MeasuredRates,
   PlannedMapContext,
   SecondaryGoalType,
@@ -334,50 +346,154 @@ export function evaluateSprintProgress(
   };
 }
 
+export interface ChallengeSyncContext {
+  weeklySprintsCompleted?: number;
+  rates?: MeasuredRates;
+  marketPrices?: Readonly<Record<number, { usual: number }>>;
+  catalogItems?: Readonly<Record<number, Pick<ItemRecord, "price">>>;
+  netProfit?: number;
+  grossEarnings?: number;
+  autoSprintsCount?: number;
+}
+
+function roundNice(n: number, step: number): number {
+  return Math.max(step, Math.round(n / step) * step);
+}
+
+/**
+ * Approved Top 20 Configurable Challenge Library.
+ * Constant defaults match the user-approved 10x-scaled targets; pace-sensitive entries
+ * can be dynamically calibrated via `calibrateChallengesToPace` ("Sync to My Pace").
+ */
 export function buildChallengeLibrary(level = 25, ctx: ChallengeMobContext = {}): ChallengeTemplate[] {
   const lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(level) || 25));
   const reqExp = CLASSIC_EXP_TABLE[lv] || 50_000;
-  const exp3 = Math.max(500, Math.round(reqExp * 0.03));
-  const exp5 = Math.max(1000, Math.round(reqExp * 0.05));
-  const mobName = ctx.mobName || null;
-  const mobId = ctx.mobId ?? null;
+  const exp30 = Math.max(1_000, Math.round(reqExp * 0.3));
+  const exp50 = Math.max(2_000, Math.round(reqExp * 0.5));
+  const exp15 = Math.max(500, Math.round(reqExp * 0.15));
+  const mobName = ctx.mobName || "Orange Mushroom";
+  const mobId = ctx.mobId ?? 1210102;
 
-  const list: ChallengeTemplate[] = [
-    { id: "ch_exp_3", category: "EXP", title: "Gain +3% EXP", metric: "exp", target: exp3, unit: "EXP" },
-    { id: "ch_exp_5", category: "EXP", title: "Gain +5% EXP", metric: "exp", target: exp5, unit: "EXP" },
-    { id: "ch_kills_100", category: "Combat", title: "Slay 100 monsters", metric: "kills", target: 100, unit: "kills" },
-    { id: "ch_kills_250", category: "Combat", title: "Slay 250 monsters", metric: "kills", target: 250, unit: "kills" },
+  return [
+    // EXP (1-3)
+    { id: "ch_exp_30", category: "EXP", title: "Gain +30% EXP", metric: "exp", target: exp30, pctTarget: 30, unit: "EXP", configurable: true, syncable: true },
+    { id: "ch_exp_50", category: "EXP", title: "Gain +50% EXP", metric: "exp", target: exp50, pctTarget: 50, unit: "EXP", configurable: true, syncable: true },
+    { id: "ch_level_up", category: "EXP", title: "Level Up! (+1 Level)", metric: "level_up", target: 1, unit: "level", configurable: false, syncable: false },
+
+    // Combat (4-7)
+    { id: "ch_kills_1000", category: "Combat", title: "Slay 1,000 monsters", metric: "kills", target: 1_000, unit: "kills", configurable: true, syncable: true },
+    { id: "ch_kills_2500", category: "Combat", title: "Slay 2,500 monsters", metric: "kills", target: 2_500, unit: "kills", configurable: true, syncable: true },
+    { id: "ch_mob_hunt", category: "Combat", title: `Hunt 100× ${mobName}`, metric: "mob_kills", mobId, mobName, target: 100, unit: "kills", configurable: true, syncable: true },
+    { id: "ch_untouchable", category: "Combat", title: "Untouchable: 150 kills < 2,000 dmg", metric: "untouchable", target: 150, damageCap: 2_000, unit: "kills", configurable: true, syncable: true },
+
+    // Economy (8-11)
+    { id: "ch_mesos_100k", category: "Economy", title: "Earn 100k gross (mesos + drops)", metric: "mesos", target: 100_000, unit: "mesos", configurable: true, syncable: true },
+    { id: "ch_net_100k", category: "Economy", title: "Net Profit +100k (after supplies)", metric: "mesos_net", target: 100_000, unit: "net", configurable: true, syncable: true },
+    { id: "ch_net_500k", category: "Economy", title: "Net Profit +500k (after supplies)", metric: "mesos_net", target: 500_000, unit: "net", configurable: true, syncable: true },
+    { id: "ch_frugal", category: "Economy", title: "Frugal: +15% EXP ≤ 15 pots", metric: "frugal", target: exp15, pctTarget: 15, potionCap: 15, unit: "EXP", configurable: true, syncable: false },
+
+    // Loot (12-15)
+    { id: "ch_drop_cat", category: "Loot", title: "Loot 10 Equipment", metric: "drop_category", dropFilter: "equips", target: 10, unit: "equips", configurable: true, syncable: false },
+    { id: "ch_scrolls_3", category: "Loot", title: "Loot 3 Scrolls", metric: "drop_category", dropFilter: "scrolls", target: 3, unit: "scrolls", configurable: true, syncable: false },
+    { id: "ch_item_hunt", category: "Loot", title: "Loot 1× Specific Item", metric: "specific_item", itemId: 2040804, itemName: "Scroll for Gloves for ATT 60%", target: 1, unit: "item", configurable: true, syncable: false },
+    { id: "ch_jackpot", category: "Loot", title: "Jackpot Drop ≥ 250k FM", metric: "jackpot", target: 250_000, unit: "FM", configurable: true, syncable: false },
+
+    // Pace (16-17)
+    { id: "ch_pace_xph", category: "Pace", title: "Speedrun: ≥ 50k EXP/h for 15m", metric: "pace_xph", target: 15, minXph: 50_000, unit: "min", configurable: true, syncable: true },
+    { id: "ch_pace_kpm", category: "Pace", title: "Kill Frenzy: ≥ 25 kills/m for 10m", metric: "pace_kpm", target: 10, minKpm: 25, unit: "min", configurable: true, syncable: true },
+
+    // Exploration & Consistency (18-20)
+    { id: "ch_maps_20", category: "Exploration", title: "Train across 20 hunting maps", metric: "maps", target: 20, unit: "maps", configurable: true, syncable: false },
+    { id: "ch_time_200", category: "Consistency", title: "200 min active grinding", metric: "active_mins", target: 200, unit: "min", configurable: true, syncable: false },
+    { id: "ch_sprints_30", category: "Consistency", title: "Complete 30 auto-sprints", metric: "weekly_sprints", target: 30, unit: "sprints", configurable: true, syncable: false },
   ];
-  if (mobId != null && mobName) {
-    list.push({
-      id: `ch_mob_${mobId}`,
-      category: "Combat",
-      title: `Hunt 75× ${mobName}`,
-      metric: "mob_kills",
-      mobId,
-      target: 75,
-      unit: "kills",
-    });
-  }
-  list.push(
-    { id: "ch_mesos_25k", category: "Economy", title: "Earn 25,000 mesos (incl. NPC)", metric: "mesos", target: 25_000, unit: "mesos" },
-    { id: "ch_mesos_75k", category: "Economy", title: "Earn 75,000 mesos (incl. NPC)", metric: "mesos", target: 75_000, unit: "mesos" },
-    { id: "ch_drops_30", category: "Loot", title: "Collect 30 item drops", metric: "drops", target: 30, unit: "drops" },
-    { id: "ch_explore_2", category: "Exploration", title: "Train across 2 hunting maps", metric: "maps", target: 2, unit: "maps" },
-    { id: "ch_time_20", category: "Consistency", title: "20 min active grinding", metric: "active_mins", target: 20, unit: "min" },
-    { id: "ch_sprints_3", category: "Consistency", title: "Complete 3 sprints this week", metric: "weekly_sprints", target: 3, unit: "sprints" },
-    { id: "ch_special_1", category: "Special", title: "Gain 150 kills + 20 drops", metric: "kills_and_drops", target: 150, secondaryTarget: 20, unit: "kills" }
-  );
-  return list;
+}
+
+/**
+ * Calibrates pace-sensitive challenge targets to the player's measured Timeline pace
+ * (triggered on demand by the user's "Sync to My Pace" button).
+ */
+export function calibrateChallengesToPace(
+  templates: readonly ChallengeTemplate[],
+  pace: PaceCalibrationProfile,
+  level = 25
+): ChallengeTemplate[] {
+  if (!pace.hasData) return templates.map((t) => ({ ...t }));
+  const lv = Math.max(1, Math.min(MAX_CLASSIC_LEVEL, Number(level) || 25));
+  const reqExp = Math.max(100, CLASSIC_EXP_TABLE[lv] || 50_000);
+
+  return templates.map((tpl): ChallengeTemplate => {
+    if (!tpl.syncable) return { ...tpl };
+    switch (tpl.id) {
+      case "ch_exp_30": {
+        if (pace.xph <= 0) return { ...tpl };
+        const pct = Math.max(5, Math.min(95, roundNice(((pace.xph * 0.5) / reqExp) * 100, 5)));
+        return { ...tpl, metric: "exp", pctTarget: pct, target: Math.max(500, Math.round(reqExp * (pct / 100))), title: `Gain +${pct}% EXP` };
+      }
+      case "ch_exp_50": {
+        if (pace.xph <= 0) return { ...tpl };
+        const pct = Math.max(10, Math.min(99, roundNice(((pace.xph * 0.9) / reqExp) * 100, 5)));
+        return { ...tpl, metric: "exp", pctTarget: pct, target: Math.max(1000, Math.round(reqExp * (pct / 100))), title: `Gain +${pct}% EXP` };
+      }
+      case "ch_kills_1000": {
+        if (pace.kpm <= 0) return { ...tpl };
+        const k = Math.max(100, roundNice(pace.kpm * 30, 50));
+        return { ...tpl, metric: "kills", target: k, title: `Slay ${k.toLocaleString()} monsters` };
+      }
+      case "ch_kills_2500": {
+        if (pace.kpm <= 0) return { ...tpl };
+        const k = Math.max(250, roundNice(pace.kpm * 75, 50));
+        return { ...tpl, metric: "kills", target: k, title: `Slay ${k.toLocaleString()} monsters` };
+      }
+      case "ch_mob_hunt": {
+        if (pace.kpm <= 0 || tpl.metric !== "mob_kills") return { ...tpl };
+        const k = Math.max(25, roundNice(pace.kpm * 10, 25));
+        return { ...tpl, target: k, title: `Hunt ${k}× ${tpl.mobName || `Mob #${tpl.mobId}`}` };
+      }
+      case "ch_untouchable": {
+        if (pace.kpm <= 0 || tpl.metric !== "untouchable") return { ...tpl };
+        const k = Math.max(50, roundNice(pace.kpm * 10, 25));
+        const dmgCap = pace.dmgPerMin > 0 ? Math.max(500, roundNice(pace.dmgPerMin * 5, 250)) : tpl.damageCap;
+        return { ...tpl, target: k, damageCap: dmgCap, title: `Untouchable: ${k} kills < ${dmgCap.toLocaleString()} dmg` };
+      }
+      case "ch_mesos_100k": {
+        if (pace.grossMph <= 0) return { ...tpl };
+        const m = Math.max(10_000, roundNice(pace.grossMph * 0.5, 5_000));
+        return { ...tpl, metric: "mesos", target: m, title: `Earn ${formatCompact(m)} gross (mesos + drops)` };
+      }
+      case "ch_net_100k": {
+        if (pace.netMph <= 0) return { ...tpl };
+        const m = Math.max(10_000, roundNice(pace.netMph * 0.5, 5_000));
+        return { ...tpl, metric: "mesos_net", target: m, title: `Net Profit +${formatCompact(m)} (after supplies)` };
+      }
+      case "ch_net_500k": {
+        if (pace.netMph <= 0) return { ...tpl };
+        const m = Math.max(25_000, roundNice(pace.netMph * 2, 10_000));
+        return { ...tpl, metric: "mesos_net", target: m, title: `Net Profit +${formatCompact(m)} (after supplies)` };
+      }
+      case "ch_pace_xph": {
+        if (pace.xph <= 0 || tpl.metric !== "pace_xph") return { ...tpl };
+        const req = Math.max(5_000, roundNice(pace.xph * 1.15, 5_000));
+        return { ...tpl, minXph: req, title: `Speedrun: ≥ ${formatCompact(req)} EXP/h for ${tpl.target}m` };
+      }
+      case "ch_pace_kpm": {
+        if (pace.kpm <= 0 || tpl.metric !== "pace_kpm") return { ...tpl };
+        const req = Math.max(5, Math.round(pace.kpm * 1.15));
+        return { ...tpl, minKpm: req, title: `Kill Frenzy: ≥ ${req} kills/m for ${tpl.target}m` };
+      }
+      default:
+        return { ...tpl };
+    }
+  });
 }
 
 function activateChallenge(tpl: ChallengeTemplate): ActiveChallenge {
-  return { ...tpl, progress: 0, secondaryProgress: 0, completed: false, completedAt: null, visitedMaps: [] };
+  return { ...tpl, progress: 0, secondaryProgress: 0, completed: false, completedAt: null, failed: false, visitedMaps: [] };
 }
 
 export function createDefaultChallenges(level = 25, ctx: ChallengeMobContext = {}): ActiveChallenge[] {
   const lib = buildChallengeLibrary(level, ctx);
-  const picks = ["ch_exp_5", "ch_kills_100", "ch_mesos_25k"];
+  const picks = ["ch_exp_30", "ch_kills_1000", "ch_drop_cat"];
   const out: ActiveChallenge[] = [];
   for (const id of picks) {
     const found = lib.find((c) => c.id === id);
@@ -400,57 +516,150 @@ export function rerollChallenge(
   return active.map((c) => (c.id === replaceId ? activateChallenge(next) : c));
 }
 
+function countDropsMatchingFilter(
+  dropsByItem: Record<number, number> | undefined,
+  filter: DropFilterKind,
+  minValue: number,
+  marketPrices: Readonly<Record<number, { usual: number }>> = {},
+  catalogItems?: Readonly<Record<number, Pick<ItemRecord, "price">>>
+): number {
+  if (!dropsByItem) return 0;
+  let total = 0;
+  for (const [idStr, qtyRaw] of Object.entries(dropsByItem)) {
+    const qty = Number(qtyRaw) || 0;
+    if (qty <= 0) continue;
+    const id = Number(idStr);
+    const fmUnit = marketPrices[id]?.usual || 0;
+    const npcUnit = catalogItems?.[id]?.price || 0;
+    const unitVal = fmUnit > 0 ? fmUnit : npcUnit;
+    if (matchesDropFilter(id, filter, unitVal, minValue)) total += qty;
+  }
+  return total;
+}
+
 export function syncChallengesWithState(
   challenges: ActiveChallenge[],
   state: Partial<SessionState>,
   effectiveActiveMs: number,
-  weeklySprintsCompleted = 0
+  weeklySprintsOrCtx: number | ChallengeSyncContext = 0
 ): ActiveChallenge[] {
+  const ctx: ChallengeSyncContext =
+    typeof weeklySprintsOrCtx === "number" ? { weeklySprintsCompleted: weeklySprintsOrCtx } : weeklySprintsOrCtx;
+  const weeklySprints = Math.max(ctx.weeklySprintsCompleted ?? 0, ctx.autoSprintsCount ?? 0);
+  const marketPrices = ctx.marketPrices ?? {};
+  const catalogItems = ctx.catalogItems;
+  const rates = ctx.rates ?? {};
+
   const newlyCompleted: ActiveChallenge[] = [];
   const mapsWithKills = new Set(
     (state.mapSplits || []).filter((s) => (s.kills || 0) > 0 && s.map_id != null).map((s) => s.map_id)
   );
   if (state.mapId != null && (state.kills || 0) > 0) mapsWithKills.add(state.mapId);
 
+  const activeMins = Math.floor((effectiveActiveMs || 0) / SPRINT_CONFIG.msPerMin);
+  const grossMesos =
+    typeof ctx.grossEarnings === "number"
+      ? ctx.grossEarnings
+      : Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
+  const netProfit = typeof ctx.netProfit === "number" ? ctx.netProfit : grossMesos;
+
   for (const ch of challenges) {
     if (ch.completed) continue;
+    let done = false;
+
     switch (ch.metric) {
       case "exp":
         ch.progress = Math.max(0, state.sessionExp || 0);
+        done = ch.progress >= ch.target;
+        break;
+      case "level_up":
+        ch.progress = Math.max(0, state.levelsGained || 0);
+        done = ch.progress >= ch.target;
         break;
       case "kills":
         ch.progress = Math.max(0, state.kills || 0);
+        done = ch.progress >= ch.target;
         break;
       case "mob_kills":
         ch.progress = Number(state.killsByMob?.[ch.mobId]?.count || 0);
+        done = ch.progress >= ch.target;
         break;
+      case "untouchable": {
+        const dmg = Math.max(0, state.damageTaken || 0);
+        ch.progress = Math.max(0, state.kills || 0);
+        ch.secondaryProgress = dmg;
+        ch.failed = dmg >= ch.damageCap;
+        done = !ch.failed && ch.progress >= ch.target;
+        break;
+      }
       case "mesos":
-        ch.progress = Math.max(0, (state.mesos || 0) + (state.npcLootValue || 0));
+        ch.progress = Math.max(0, grossMesos);
+        done = ch.progress >= ch.target;
         break;
+      case "mesos_net":
+        ch.progress = Math.max(0, netProfit);
+        done = ch.progress >= ch.target;
+        break;
+      case "frugal": {
+        const pots = Math.max(0, state.consumablesUsed || 0);
+        ch.progress = Math.max(0, state.sessionExp || 0);
+        ch.secondaryProgress = pots;
+        ch.failed = pots > ch.potionCap;
+        done = !ch.failed && ch.progress >= ch.target;
+        break;
+      }
       case "drops":
         ch.progress = Math.max(0, state.drops || 0);
+        done = ch.progress >= ch.target;
         break;
+      case "drop_category": {
+        const minVal = ch.minValue ?? DEFAULT_VALUABLE_DROP_MIN;
+        ch.progress = countDropsMatchingFilter(state.dropsByItem, ch.dropFilter, minVal, marketPrices, catalogItems);
+        done = ch.progress >= ch.target;
+        break;
+      }
+      case "specific_item":
+        ch.progress = Number(state.dropsByItem?.[ch.itemId] || 0);
+        done = ch.progress >= ch.target;
+        break;
+      case "jackpot":
+        ch.progress = Math.max(0, state.maxSingleDropValue || 0);
+        done = ch.progress >= ch.target;
+        break;
+      case "pace_xph": {
+        const curXph = rates.xph || 0;
+        ch.secondaryProgress = Math.round(curXph);
+        ch.progress = curXph >= ch.minXph ? activeMins : 0;
+        done = curXph >= ch.minXph && activeMins >= ch.target;
+        break;
+      }
+      case "pace_kpm": {
+        const curKpm = rates.kpm || 0;
+        ch.secondaryProgress = Math.round(curKpm * 10) / 10;
+        ch.progress = curKpm >= ch.minKpm ? activeMins : 0;
+        done = curKpm >= ch.minKpm && activeMins >= ch.target;
+        break;
+      }
       case "maps":
         ch.progress = mapsWithKills.size;
+        done = ch.progress >= ch.target;
         break;
       case "active_mins":
-        ch.progress = Math.floor((effectiveActiveMs || 0) / SPRINT_CONFIG.msPerMin);
+        ch.progress = activeMins;
+        done = ch.progress >= ch.target;
         break;
       case "weekly_sprints":
-        ch.progress = weeklySprintsCompleted;
+        ch.progress = weeklySprints;
+        done = ch.progress >= ch.target;
         break;
       case "kills_and_drops":
         ch.progress = Math.max(0, state.kills || 0);
         ch.secondaryProgress = Math.max(0, state.drops || 0);
+        done = ch.progress >= ch.target && ch.secondaryProgress >= ch.secondaryTarget;
         break;
       default:
         assertNever(ch);
     }
-
-    const done =
-      ch.metric === "kills_and_drops"
-        ? ch.progress >= ch.target && ch.secondaryProgress >= ch.secondaryTarget
-        : ch.progress >= ch.target;
 
     if (done) {
       ch.completed = true;
@@ -475,6 +684,18 @@ export function challengeProgressText(ch: ActiveChallenge): string {
   if (ch.metric === "kills_and_drops") {
     return `${ch.progress}/${ch.target} kills · ${ch.secondaryProgress || 0}/${ch.secondaryTarget} drops`;
   }
+  if (ch.metric === "untouchable") {
+    return `${ch.progress}/${ch.target} kills · ${formatCompact(ch.secondaryProgress || 0)}/${formatCompact(ch.damageCap)} dmg`;
+  }
+  if (ch.metric === "frugal") {
+    return `${formatCompact(ch.progress)}/${formatCompact(ch.target)} EXP · ${ch.secondaryProgress || 0}/${ch.potionCap} pots`;
+  }
+  if (ch.metric === "pace_xph") {
+    return `${ch.progress}/${ch.target}m @ ${formatCompact(ch.secondaryProgress || 0)}/h (req ${formatCompact(ch.minXph)}/h)`;
+  }
+  if (ch.metric === "pace_kpm") {
+    return `${ch.progress}/${ch.target}m @ ${ch.secondaryProgress || 0}/m (req ${ch.minKpm}/m)`;
+  }
   const cur = ch.progress >= 1000 ? formatCompact(ch.progress) : String(ch.progress);
   const tgt = ch.target >= 1000 ? formatCompact(ch.target) : String(ch.target);
   return `${cur} / ${tgt} ${ch.unit || ""}`.trim();
@@ -482,19 +703,20 @@ export function challengeProgressText(ch: ActiveChallenge): string {
 
 export function renderHudChallengesHtml(challenges: ActiveChallenge[]): string {
   if (!challenges || challenges.length === 0) {
-    return `<div class="muted small">No active challenges — open Challenges to drag or add goals onto your board.</div>`;
+    return `<div class="muted small">No active challenges — open Challenges to add or customize goals onto your board.</div>`;
   }
   const visible = challenges.slice(0, SPRINT_CONFIG.maxHudChallengesPreview);
   const extra = challenges.length - visible.length;
   const itemsHtml = visible
     .map((ch) => {
       const pct = challengeProgressPct(ch);
-      return `<div class="hud-ch-item ${ch.completed ? "done" : ""}">
+      const cls = ch.completed ? "done" : ch.failed ? "failed" : "";
+      return `<div class="hud-ch-item ${cls}">
         <div class="hud-ch-top">
           <span class="hud-ch-title">${ch.completed ? iconSvg("check", 13, "done-icon") : categoryIconSvg(ch.category, 13)}<span>${escapeHtml(ch.title)}</span></span>
           <span class="hud-ch-val num">${escapeHtml(challengeProgressText(ch))}</span>
         </div>
-        <div class="mini-track"><div class="mini-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="mini-track"><div class="mini-fill ${cls}" style="width:${pct.toFixed(1)}%"></div></div>
       </div>`;
     })
     .join("");
@@ -509,11 +731,13 @@ export function renderChallengesTabHtml(
   const activeIds = new Set(active.map((c) => c.id));
   const activeHtml =
     active.length === 0
-      ? `<div class="drop-empty">Drop challenges here from the Library below, click <strong>+ Add</strong>, or roll a fresh board.</div>`
+      ? `<div class="drop-empty">Drop challenges here from the Library below, click <strong>+ Add</strong>, or customize a goal.</div>`
       : active
           .map((ch) => {
             const pct = challengeProgressPct(ch);
-            return `<article class="ch-card ${ch.completed ? "done" : ""}" draggable="true" data-drag-source="active" data-challenge-id="${escapeHtml(ch.id)}">
+            const stateCls = ch.completed ? "done" : ch.failed ? "failed" : "";
+            const stateLabel = ch.completed ? "Completed" : ch.failed ? "Cap Exceeded" : "Active";
+            return `<article class="ch-card ${stateCls}" draggable="true" data-drag-source="active" data-challenge-id="${escapeHtml(ch.id)}">
         <div class="ch-card-top">
           <div class="ch-card-lead">
             <span class="drag-handle" title="Drag to Library to remove">${iconSvg("grip", 14)}</span>
@@ -526,8 +750,8 @@ export function renderChallengesTabHtml(
           </div>
         </div>
         <h3>${ch.completed ? iconSvg("check", 14, "done-icon") : ""}<span>${escapeHtml(ch.title)}</span></h3>
-        <div class="progress-track"><div class="progress-fill ${ch.completed ? "done" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
-        <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${ch.completed ? "Completed" : "Active"}</span></div>
+        <div class="progress-track"><div class="progress-fill ${stateCls}" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="ch-meta"><span>${escapeHtml(challengeProgressText(ch))}</span><span>${stateLabel}</span></div>
       </article>`;
           })
           .join("");
@@ -536,20 +760,33 @@ export function renderChallengesTabHtml(
   const libHtml = filteredLib
     .map((ch) => {
       const pinned = activeIds.has(ch.id);
+      const filterBadge =
+        ch.metric === "drop_category"
+          ? `<span class="lib-meta-chip">${escapeHtml(DROP_FILTER_LABELS[ch.dropFilter])}</span>`
+          : ch.syncable
+          ? `<span class="lib-meta-chip sync">Pace-Sync</span>`
+          : "";
       return `<div class="lib-row ${pinned ? "is-active" : ""}" draggable="${pinned ? "false" : "true"}" data-drag-source="library" data-challenge-id="${escapeHtml(ch.id)}">
         <div class="lib-row-lead">
           <span class="drag-handle ${pinned ? "muted-handle" : ""}" title="${pinned ? "Already on active board" : "Drag to Active Board"}">${iconSvg("grip", 14)}</span>
           <span class="lib-icon-badge">${categoryIconSvg(ch.category, 15)}</span>
           <div class="lib-row-text">
-            <span class="ch-cat">${escapeHtml(ch.category)}</span>
+            <div class="lib-row-catline"><span class="ch-cat">${escapeHtml(ch.category)}</span>${filterBadge}</div>
             <strong>${escapeHtml(ch.title)}</strong>
           </div>
         </div>
-        ${
-          pinned
-            ? `<div class="lib-row-actions"><span class="active-state-chip">${iconSvg("check", 12)} Active</span><button class="pill wake icon-only" type="button" data-unpin-challenge="${escapeHtml(ch.id)}" aria-label="Remove from board" title="Remove from active board">${iconSvg("x", 13)}</button></div>`
-            : `<button class="pill wake icon-pill" type="button" data-pin-challenge="${escapeHtml(ch.id)}" title="Add to active board">${iconSvg("plus", 13)}<span>Add</span></button>`
-        }
+        <div class="lib-row-actions">
+          ${
+            ch.configurable
+              ? `<button class="pill wake icon-only" type="button" data-config-challenge="${escapeHtml(ch.id)}" title="Customize target before adding">${iconSvg("sliders", 13)}</button>`
+              : ""
+          }
+          ${
+            pinned
+              ? `<span class="active-state-chip">${iconSvg("check", 12)} Active</span><button class="pill wake icon-only" type="button" data-unpin-challenge="${escapeHtml(ch.id)}" aria-label="Remove from board" title="Remove from active board">${iconSvg("x", 13)}</button>`
+              : `<button class="pill wake icon-pill" type="button" data-pin-challenge="${escapeHtml(ch.id)}" title="Add to active board">${iconSvg("plus", 13)}<span>Add</span></button>`
+          }
+        </div>
       </div>`;
     })
     .join("");
@@ -578,6 +815,7 @@ export class SprintStore {
   public sprintHistory: SprintHistoryEntry[];
   public activeChallenges: ActiveChallenge[];
   public plannedMapContext: PlannedMapContext | null = null;
+  public paceProfile: PaceCalibrationProfile | null = null;
   private readonly storage: StorageLike | null;
   private readonly keys: { activeSprint: string; challenges: string; sprintHistory: string };
 
@@ -596,6 +834,55 @@ export class SprintStore {
     this.activeChallenges = Array.isArray(savedCh)
       ? savedCh.slice(0, SPRINT_CONFIG.maxActiveChallenges)
       : createDefaultChallenges(opts.initialLevel ?? 25);
+  }
+
+  public getLibrary(level: number, ctx: ChallengeMobContext = {}): ChallengeTemplate[] {
+    const base = buildChallengeLibrary(level, ctx);
+    return this.paceProfile?.hasData ? calibrateChallengesToPace(base, this.paceProfile, level) : base;
+  }
+
+  public applyPaceSync(pace: PaceCalibrationProfile, level: number, ctx: ChallengeMobContext = {}): boolean {
+    if (!pace.hasData) return false;
+    this.paceProfile = pace;
+    const calibrated = this.getLibrary(level, ctx);
+    const byId = new Map(calibrated.map((t) => [t.id, t]));
+    this.activeChallenges = this.activeChallenges.map((ch) => {
+      if (ch.completed) return ch;
+      const updated = byId.get(ch.id);
+      if (!updated || !updated.syncable) return ch;
+      return {
+        ...updated,
+        progress: ch.progress,
+        secondaryProgress: ch.secondaryProgress,
+        completed: false,
+        completedAt: null,
+        failed: false,
+        visitedMaps: ch.visitedMaps,
+      };
+    });
+    saveJson(this.storage, this.keys.challenges, this.activeChallenges);
+    return true;
+  }
+
+  public resetPaceSync(level: number, ctx: ChallengeMobContext = {}): void {
+    this.paceProfile = null;
+    const defaults = buildChallengeLibrary(level, ctx);
+    const byId = new Map(defaults.map((t) => [t.id, t]));
+    this.activeChallenges = this.activeChallenges.map((ch) => {
+      if (ch.completed) return ch;
+      const def = byId.get(ch.id);
+      if (!def || !def.syncable) return ch;
+      return {
+        ...def,
+        progress: ch.progress,
+        secondaryProgress: ch.secondaryProgress,
+        completed: false,
+        completedAt: null,
+        failed: false,
+        visitedMaps: ch.visitedMaps,
+      };
+    });
+    saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
   public getWeeklySprintCount(now = Date.now()): number {
@@ -625,6 +912,7 @@ export class SprintStore {
       if (!ch.completed && ch.metric !== "weekly_sprints") {
         ch.progress = 0;
         ch.secondaryProgress = 0;
+        ch.failed = false;
       }
     }
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
@@ -636,12 +924,17 @@ export class SprintStore {
   }
 
   public rerollSlot(replaceId: string, level: number, ctx: ChallengeMobContext = {}): void {
-    this.activeChallenges = rerollChallenge(this.activeChallenges, replaceId, level, ctx);
+    const lib = this.getLibrary(level, ctx);
+    const usedIds = new Set(this.activeChallenges.map((c) => c.id));
+    const pool = lib.filter((c) => !usedIds.has(c.id));
+    if (pool.length === 0) return;
+    const next = pool[Math.floor(Math.random() * pool.length)];
+    this.activeChallenges = this.activeChallenges.map((c) => (c.id === replaceId ? activateChallenge(next) : c));
     saveJson(this.storage, this.keys.challenges, this.activeChallenges);
   }
 
   public rerollAll(level: number, ctx: ChallengeMobContext = {}): void {
-    const lib = buildChallengeLibrary(level, ctx);
+    const lib = this.getLibrary(level, ctx);
     const shuffled = [...lib].sort(() => Math.random() - 0.5);
     const count = Math.max(
       SPRINT_CONFIG.defaultBoardSize,
@@ -659,13 +952,12 @@ export class SprintStore {
     return true;
   }
 
-  public pinChallenge(id: string, level: number, ctx: ChallengeMobContext = {}): boolean {
-    if (this.activeChallenges.some((c) => c.id === id)) return false;
-    const lib = buildChallengeLibrary(level, ctx);
-    const pick = lib.find((c) => c.id === id);
-    if (!pick) return false;
-    const fresh = activateChallenge(pick);
-    if (this.activeChallenges.length < SPRINT_CONFIG.maxActiveChallenges) {
+  public pinCustomChallenge(tpl: ChallengeTemplate): boolean {
+    const existingIdx = this.activeChallenges.findIndex((c) => c.id === tpl.id);
+    const fresh = activateChallenge(tpl);
+    if (existingIdx >= 0) {
+      this.activeChallenges[existingIdx] = fresh;
+    } else if (this.activeChallenges.length < SPRINT_CONFIG.maxActiveChallenges) {
       this.activeChallenges.push(fresh);
     } else {
       const doneIdx = this.activeChallenges.findIndex((c) => c.completed);
@@ -675,11 +967,20 @@ export class SprintStore {
     return true;
   }
 
+  public pinChallenge(id: string, level: number, ctx: ChallengeMobContext = {}): boolean {
+    if (this.activeChallenges.some((c) => c.id === id)) return false;
+    const lib = this.getLibrary(level, ctx);
+    const pick = lib.find((c) => c.id === id);
+    if (!pick) return false;
+    return this.pinCustomChallenge(pick);
+  }
+
   public evaluateAndSync(
     sessionState: Partial<SessionState>,
     effectiveActiveMs: number,
     rates: MeasuredRates,
-    now = Date.now()
+    now = Date.now(),
+    extraCtx: Omit<ChallengeSyncContext, "weeklySprintsCompleted" | "rates"> = {}
   ): SprintSyncResult {
     let sprintJustCompleted: TargetSprint | null = null;
     const sprintProgress = this.activeSprint
@@ -706,7 +1007,11 @@ export class SprintStore {
       this.activeChallenges,
       sessionState,
       effectiveActiveMs,
-      this.getWeeklySprintCount(now)
+      {
+        ...extraCtx,
+        rates,
+        weeklySprintsCompleted: this.getWeeklySprintCount(now),
+      }
     );
     if (newlyCompletedChallenges.length > 0) {
       saveJson(this.storage, this.keys.challenges, this.activeChallenges);
