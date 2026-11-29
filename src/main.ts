@@ -557,7 +557,7 @@ function renderCombatAndVitals(activeSec: number): void {
 }
 
 let marketCatalog: MarketCatalog = createEmptyMarketCatalog("none");
-const marketProxyBase = params.get("marketProxy") || "https://maplesprint-hub.sdoolman.workers.dev";
+const marketProxyBase = params.get("marketProxy") || "https://maplesprint-hub.stav973.workers.dev";
 
 async function loadMarketCatalog(sourceId: MarketSourceId): Promise<void> {
   const desc = getMarketSource(sourceId);
