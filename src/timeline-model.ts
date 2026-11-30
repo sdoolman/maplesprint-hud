@@ -1,4 +1,4 @@
-import { AUTO_PAUSE_IDLE_MS } from "./constants.js";
+import { AUTO_PAUSE_IDLE_MS, isoDay } from "./constants.js";
 import { loadJson, saveJson } from "./session-model.js";
 import type { MapRecord, MobKillTally, StorageLike } from "./types.js";
 
@@ -109,10 +109,27 @@ export interface ComputedTimeline {
   peakXph: number;
 }
 
+export interface ArchivedDayRollup {
+  day: string;
+  activeMs: number;
+  exp: number;
+  kills: number;
+  netMesos: number;
+  drops: number;
+  sprints: number;
+  bestXph: number;
+  bestXphMapId: number | null;
+  longestMs: number;
+  longestMapId: number | null;
+  bestNet: number;
+  bestNetMapId: number | null;
+}
+
 interface PersistedTimeline {
   segments: TimelineSegment[];
   rules: AutoSprintRules;
   edits: TimelineEdits;
+  archivedDays?: Record<string, ArchivedDayRollup>;
 }
 
 const MAX_SEGMENTS = 120;
@@ -376,6 +393,7 @@ export class TimelineStore {
   public segments: TimelineSegment[] = [];
   public rules: AutoSprintRules = { ...DEFAULT_AUTO_SPRINT_RULES };
   public edits: TimelineEdits = { mergedPairs: [], excludedIds: [], splitMarkers: [] };
+  public archivedDays: Record<string, ArchivedDayRollup> = {};
 
   constructor(opts: { storage?: StorageLike | null; key?: string } = {}) {
     this.storage = opts.storage ?? null;
@@ -395,6 +413,9 @@ export class TimelineStore {
         splitMarkers: Array.isArray(saved.edits.splitMarkers) ? saved.edits.splitMarkers : [],
       };
     }
+    if (saved.archivedDays && typeof saved.archivedDays === "object") {
+      this.archivedDays = saved.archivedDays;
+    }
   }
 
   public save(): void {
@@ -402,7 +423,52 @@ export class TimelineStore {
       segments: this.segments.slice(-MAX_SEGMENTS),
       rules: this.rules,
       edits: this.edits,
+      archivedDays: this.archivedDays,
     } satisfies PersistedTimeline);
+  }
+
+  private archiveEvictedSegment(seg: TimelineSegment): void {
+    if (seg.isTown && seg.kills === 0) return;
+    if (seg.activeMs <= 0 && seg.exp <= 0 && seg.kills <= 0) return;
+    const day = isoDay(seg.startTs);
+    const net = seg.mesos + seg.dropsValue - seg.supplyCost;
+    const xph = seg.activeMs >= 5_000 ? Math.max(0, Math.round((seg.exp * 3600) / (seg.activeMs / 1000))) : 0;
+    const cur = this.archivedDays[day] ?? {
+      day,
+      activeMs: 0,
+      exp: 0,
+      kills: 0,
+      netMesos: 0,
+      drops: 0,
+      sprints: 0,
+      bestXph: 0,
+      bestXphMapId: null,
+      longestMs: 0,
+      longestMapId: null,
+      bestNet: 0,
+      bestNetMapId: null,
+    };
+    cur.activeMs += seg.activeMs;
+    cur.exp += seg.exp;
+    cur.kills += seg.kills;
+    cur.netMesos += net;
+    cur.drops += seg.drops;
+    if (seg.activeMs >= this.rules.minActiveMins * 60_000 || seg.kills >= this.rules.minKills) {
+      cur.sprints += 1;
+    }
+    if (xph > cur.bestXph) {
+      cur.bestXph = xph;
+      cur.bestXphMapId = seg.mapId;
+    }
+    if (seg.activeMs > cur.longestMs) {
+      cur.longestMs = seg.activeMs;
+      cur.longestMapId = seg.mapId;
+    }
+    if (net > cur.bestNet) {
+      cur.bestNet = net;
+      cur.bestNetMapId = seg.mapId;
+    }
+    this.archivedDays[day] = cur;
   }
 
   public setRules(next: Partial<AutoSprintRules>): void {
@@ -438,7 +504,10 @@ export class TimelineStore {
       ...(forcedSplit ? { forcedSplit: true } : {}),
     };
     this.segments.push(seg);
-    if (this.segments.length > MAX_SEGMENTS) this.segments.shift();
+    if (this.segments.length > MAX_SEGMENTS) {
+      const evicted = this.segments.shift();
+      if (evicted) this.archiveEvictedSegment(evicted);
+    }
     return seg;
   }
 
@@ -621,6 +690,7 @@ export class TimelineStore {
   public clearHistory(): void {
     this.segments = [];
     this.edits = { mergedPairs: [], excludedIds: [], splitMarkers: [] };
+    this.archivedDays = {};
     this.save();
   }
 

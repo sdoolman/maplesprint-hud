@@ -26,6 +26,8 @@ import { COZY_ATTRIBUTION, MARKET_SOURCES, getMarketSource, isMarketSourceId, no
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { renderItemHistoryExpansionHtml, renderPortfolioAllocationHtml, renderPortfolioTrendSvg } from "../web/js/portfolio-charts.js";
 import { PortfolioStore } from "../web/js/portfolio-store.js";
+import { computeExpBetweenLevels, computeLevelingRoadmap, computeLifetimeProgress } from "../web/js/progress-model.js";
+import { renderDailyTrendSvg } from "../web/js/progress-view.js";
 import { SessionModel } from "../web/js/session-model.js";
 import {
   SPRINT_CONFIG,
@@ -1391,4 +1393,92 @@ test("Shared catalog-search & external-links: unified OSMS+Cozy item/mob lookup 
   assert.equal(searchMergedItems(merged, "gloves att 60%")[0]?.id, 2040801);
   assert.equal(resolveItemFromQuery("gfa 60", items, market)?.id, 2040801);
   assert.equal(resolveMobFromQuery("wild boar", { 2230101: { name: "Wild Boar", level: 25, undead: false } })?.id, 2230101);
+});
+
+test("Progress & Leveling Roadmap: lifetime rollups, 14-day trend SVG, exact multi-level EXP, and band recommendations", () => {
+  assert.match(html, /id="subTabProgress"/);
+  assert.match(html, /id="viewProgress"/);
+
+  const now = new Date("2026-11-30T18:00:00Z").getTime();
+  const maps = {
+    102020300: { name: "Wild Boar Land", street: "Perion", isTown: false },
+    105040300: { name: "Ant Tunnel II", street: "Dungeon", isTown: false },
+  };
+  const mobs = { 2230101: { name: "Wild Boar", level: 25, exp: 42, hp: 550, undead: false } };
+  const store = new TimelineStore({ storage: createMemoryStorage() });
+  const t0 = now - 3_600_000;
+  store.onMapEnter(102020300, 3, maps, t0);
+  for (let i = 0; i < 20; i++) {
+    store.recordTelemetry(
+      102020300,
+      3,
+      maps,
+      { exp: 1200, kills: 1, mobId: 2230101, mesos: 400, dropsValue: 100, supplyCost: 50, drops: 1, active: true },
+      t0 + i * 10_000
+    );
+  }
+  // Include an archived past day to verify long-term rollup preservation
+  store.archivedDays["2026-11-25"] = {
+    day: "2026-11-25",
+    activeMs: 3_600_000,
+    exp: 140_000,
+    kills: 1200,
+    netMesos: 250_000,
+    drops: 45,
+    sprints: 2,
+    bestXph: 160_000,
+    bestXphMapId: 105040300,
+    longestMs: 2_400_000,
+    longestMapId: 105040300,
+    bestNet: 180_000,
+    bestNetMapId: 105040300,
+  };
+
+  const computed = store.compute(now);
+  const stats = computeLifetimeProgress(computed, store.archivedDays, maps, mobs, now, 14);
+  assert.equal(stats.hasData, true);
+  assert.equal(stats.sprintsCount, 3);
+  assert.equal(stats.totalExp, 140_000 + 24_000);
+  assert.equal(stats.totalKills, 1220);
+  assert.equal(stats.topMobName, "Wild Boar");
+  assert.equal(stats.dailyBuckets.length, 14);
+  assert.ok(stats.records.bestXph && stats.records.bestXph.value >= 160_000);
+
+  const svg = renderDailyTrendSvg(stats.dailyBuckets, "exp");
+  assert.match(svg, /<svg class="pr-trend-svg"/);
+  assert.match(svg, /<polyline/);
+
+  // Exact EXP from Lv. 30 (50%) -> Lv. 32 = 0.5 * exp[30] + exp[31]
+  const expectedExp = Math.round(CLASSIC_EXP_TABLE[30] * 0.5) + CLASSIC_EXP_TABLE[31];
+  assert.equal(computeExpBetweenLevels(30, 50, 32), expectedExp);
+
+  const guideMaps = [
+    {
+      mapId: 102020300,
+      name: "Wild Boar Land",
+      street: "Perion",
+      avgLevel: 31,
+      avgExp: 42,
+      avgHpPerExp: 9,
+      totalSpawns: 25,
+      spatialDensity: 18,
+      mobs: [{ id: 2230101, name: "Wild Boar", level: 31, exp: 42, hp: 378, count: 25 }],
+    },
+  ];
+  const roadmap = computeLevelingRoadmap({
+    fromLevel: 30,
+    currentPct: 50,
+    targetLevel: 35,
+    paceXph: 100_000,
+    netMph: 150_000,
+    avgDailyHours: 2,
+    guideMaps,
+    jobFilter: "warrior",
+    byMap: computed.byMap,
+  });
+  assert.equal(roadmap.bands.length, 5);
+  assert.equal(roadmap.bands[0].recommendedMapName, "Wild Boar Land");
+  assert.equal(roadmap.bands[0].paceIsRecorded, true);
+  assert.ok(roadmap.estTotalHours !== null && roadmap.estTotalHours > 0);
+  assert.ok(roadmap.projectedNetMesos !== null && roadmap.projectedNetMesos > 0);
 });

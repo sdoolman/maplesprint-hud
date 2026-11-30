@@ -41,6 +41,7 @@ import {
 import { PipOverlay } from "./pip.js";
 import { PortfolioStore } from "./portfolio-store.js";
 import { PortfolioViewController } from "./portfolio-view.js";
+import { ProgressViewController } from "./progress-view.js";
 import { SessionModel } from "./session-model.js";
 import { SprintStore, createTargetSprint } from "./sprints.js";
 import { TimelineStore, type ComputedTimeline } from "./timeline-model.js";
@@ -120,9 +121,12 @@ const viewSetup = getEl("viewSetup");
 const subTabGuide = getEl("subTabGuide");
 const subTabBuild = getEl("subTabBuild");
 const subTabPortfolio = getEl("subTabPortfolio");
+const subTabProgress = getEl("subTabProgress");
 const viewGuide = getEl("viewGuide");
 const viewBuild = getEl("viewBuild");
 const viewPortfolio = getEl("viewPortfolio");
+const viewProgress = getEl("viewProgress");
+const progressRoot = getEl("progressRoot");
 const toastContainer = getEl("toastContainer");
 
 const hudSprintTitle = getEl("hudSprintTitle");
@@ -482,6 +486,7 @@ async function loadCatalog(): Promise<void> {
     buildView.syncFromSnapshot();
     buildView.render();
     portfolioView.render();
+    progressView.render();
   } catch {
     dbStatus.textContent = "DB error";
   }
@@ -663,9 +668,21 @@ const timelineView = new TimelineView(timelineStore, timelineRoot, () => db.maps
   onMutate: () => {
     renderGuide();
     renderChallenges();
+    if (!viewPlanner.classList.contains("hidden") && !viewProgress.classList.contains("hidden")) {
+      progressView.render();
+    }
   },
   onExportCsv: exportTimelineCsv,
   onToast: (title, msg) => toastView.show(title, msg),
+});
+
+const progressView = new ProgressViewController(progressRoot, {
+  timelineStore,
+  getCatalog: () => db,
+  getLiveLevel: () => state.level,
+  getLiveLevelPct: () => sessionModel.computeLevelProgress(0).pct,
+  getLiveJobFilter: () => guideFilterForJob(state.job),
+  getLiveXph: () => sessionModel.computeMeasuredRates().xph ?? 0,
 });
 
 const dropFinderView = new DropFinderView(dropHunterStore, dropFinderRoot, {
@@ -1097,6 +1114,7 @@ const PLANNER_SUB_ROUTES: ReadonlyArray<readonly [HTMLElement, HTMLElement, Plan
   [subTabGuide, viewGuide, "guide"],
   [subTabBuild, viewBuild, "build"],
   [subTabPortfolio, viewPortfolio, "portfolio"],
+  [subTabProgress, viewProgress, "progress"],
 ];
 
 let activePlannerSub: PlannerSubTab = "guide";
@@ -1125,6 +1143,7 @@ function renderActivePlannerSub(): void {
     buildView.render();
   }
   if (activePlannerSub === "portfolio") portfolioView.render();
+  if (activePlannerSub === "progress") progressView.render();
 }
 
 function switchPlannerSubTab(sub: PlannerSubTab): void {
@@ -1160,6 +1179,7 @@ tabSetup.addEventListener("click", () => switchTab("setup"));
 subTabGuide.addEventListener("click", () => switchPlannerSubTab("guide"));
 subTabBuild.addEventListener("click", () => switchPlannerSubTab("build"));
 subTabPortfolio.addEventListener("click", () => switchPlannerSubTab("portfolio"));
+subTabProgress.addEventListener("click", () => switchPlannerSubTab("progress"));
 pipBtn.addEventListener("click", () => void pipOverlay.toggle(render));
 
 hudManageChallengesBtn.addEventListener("click", () => switchTab("challenges"));

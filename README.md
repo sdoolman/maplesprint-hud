@@ -89,6 +89,7 @@ PersistentKeepalive = 25
     - **🎁 Drop Hunting:** Multi-token & MapleStory alias item search (e.g. `Gloves ATT 60%`, `gfa 60`, `Steely`) across OSMS items/scrolls + Cozy Markets, live FM price badge, 1-click **Henesys.gg ↗** & **MeowDB ↗** lookups, saved dropping monster tags, and map rankings powered by your synced **Build & Combat** TTK & Hit %.
   - **⚔ Build & Combat:** Auto-synced stats, equipped gear, and learned skills with What-If stat/buff overrides, exact Classic World accuracy, hits-to-kill distribution, and monster comparison table.
   - **💼 Portfolio:** Track bank/vault holdings with opt-in **Record Bank Transfer** auto-capture, inline Avg Cost / FM Price editing, 30-day market sparklines (via **Cozy Markets**), and allocation donut chart.
+  - **📈 Progress & Roadmap:** Unified single-screen lifetime dashboard with **4 Lifetime KPIs**, a **14-Day Grind Trend** SVG bar & moving-average chart (backed by persistent archived daily rollups beyond the 120-sprint window), **Personal Records**, and an interactive **Leveling Milestone Roadmap** (`Lv.30 / 50 / 70 / 80 / 100` or custom target) with auto-recommended maps and projected grind time & mesos.
 
 ---
 
@@ -131,7 +132,7 @@ All HUD source code is strict TypeScript in `src/` (compiled to gitignored `web/
 
 ```bash
 npm install
-npm test          # strict tsc build + 31 Node unit tests
+npm test          # strict tsc build + 32 Node unit tests
 cd relay && go test ./...
 ```
 

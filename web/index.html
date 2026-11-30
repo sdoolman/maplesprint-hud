@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MapleSprint HUD</title>
-  <link rel="stylesheet" href="css/style.css?v=20261129f" />
+  <link rel="stylesheet" href="css/style.css?v=20261130a" />
 </head>
 <body>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
@@ -237,12 +237,13 @@
       <section id="timelineRoot" class="card timeline-card"></section>
     </div>
 
-    <!-- TAB 4: PLANNER & VAULT WORKSPACE (3-WAY SUB-SWITCH) -->
+    <!-- TAB 4: PLANNER & VAULT WORKSPACE (4-WAY SUB-SWITCH) -->
     <div id="viewPlanner" class="tab-view hidden">
       <div class="planner-subbar" role="tablist" aria-label="Planner and Vault Tools">
         <button id="subTabGuide" class="sub-tab-btn active" type="button" role="tab">🗺️ Map &amp; Drop Finder</button>
         <button id="subTabBuild" class="sub-tab-btn" type="button" role="tab">⚔ Build &amp; Combat</button>
         <button id="subTabPortfolio" class="sub-tab-btn" type="button" role="tab">💼 Portfolio</button>
+        <button id="subTabProgress" class="sub-tab-btn" type="button" role="tab">📈 Progress &amp; Roadmap</button>
       </div>
 
       <!-- SUB-VIEW 1: UNIFIED MAP & DROP FINDER -->
@@ -527,6 +528,11 @@
           </div>
         </section>
       </div>
+
+      <!-- SUB-VIEW 4: PROGRESS & LEVELING ROADMAP (CONCEPT A) -->
+      <div id="viewProgress" class="sub-view hidden">
+        <div id="progressRoot" class="pr-root"></div>
+      </div>
     </div>
 
     <!-- TAB 4: ENDPOINT, WIREGUARD, CODEC & CATALOG SETUP -->
@@ -612,6 +618,6 @@
       <span><a href="https://cozy.markets" target="_blank" rel="noopener noreferrer">Prices from Cozy Markets</a></span>
     </footer>
   </main>
-  <script type="module" src="js/main.js?v=20261129f"></script>
+  <script type="module" src="js/main.js?v=20261130a"></script>
 </body>
 </html>

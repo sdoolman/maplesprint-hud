@@ -15,7 +15,7 @@ export interface StorageLike {
 
 export type TabRoute = "hud" | "challenges" | "history" | "planner" | "setup";
 
-export type PlannerSubTab = "guide" | "build" | "portfolio";
+export type PlannerSubTab = "guide" | "build" | "portfolio" | "progress";
 
 export type FeedCategory = "all" | "general" | "exp" | "kills" | "drops" | "mesos" | "challenges";
 

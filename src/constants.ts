@@ -191,6 +191,25 @@ export function formatDuration(ms: number): string {
   return `${hrs}:${mins}:${secs}`;
 }
 
+/** Formats duration concisely as e.g. `18h 42m`, `45m`, or `<1m`. */
+export function formatDurationShort(ms: number): string {
+  const totalMins = Math.max(0, Math.round(ms / 60_000));
+  if (totalMins < 1) return ms > 0 ? "<1m" : "0m";
+  if (totalMins < 60) return `${totalMins}m`;
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+/** Local YYYY-MM-DD calendar day key for daily rollups & trend charts. */
+export function isoDay(ts = Date.now()): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function escapeHtml(raw: unknown): string {
   return String(raw ?? "")
     .replace(/&/g, "&amp;")

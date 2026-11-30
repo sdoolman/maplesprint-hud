@@ -1417,4 +1417,93 @@ input::placeholder { color: #7c7491; }
 .progress-fill.failed,
 .mini-fill.failed { background: var(--hp); }
 
+/* Phase 3.5: Progress & Leveling Roadmap (Concept A Unified Dashboard) */
+.pr-root { display: flex; flex-direction: column; gap: 12px; }
+.pr-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (min-width: 820px) {
+  .pr-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.pr-kpi-card { text-align: left; }
+.pr-kpi-card .val.pos { color: var(--ok); }
+.pr-kpi-card .val.neg { color: var(--hp); }
+
+.pr-mid-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+@media (min-width: 860px) {
+  .pr-mid-grid { grid-template-columns: 1.85fr 1fr; }
+}
+.pr-trend-card,
+.pr-records-card,
+.pr-roadmap-card { display: flex; flex-direction: column; gap: 10px; }
+
+.pr-pill-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.pr-pill-group .pill.active {
+  background: rgba(255, 148, 41, 0.2);
+  border-color: rgba(255, 148, 41, 0.6);
+  color: #ffedd5;
+}
+.pr-chart-wrap { width: 100%; min-height: 158px; display: flex; align-items: center; justify-content: center; }
+.pr-trend-svg { width: 100%; height: 168px; display: block; }
+.pr-chart-empty {
+  width: 100%;
+  padding: 28px 14px;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+
+.pr-rec-list { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.pr-rec-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+  padding-bottom: 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.pr-rec-row:last-child { border-bottom: none; padding-bottom: 0; }
+.pr-rec-row strong { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62%; }
+.pr-rec-row strong.accent { color: var(--accent); }
+.pr-rec-row strong.pos { color: var(--ok); }
+
+.pr-roadmap-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pr-roadmap-left { display: flex; flex-direction: column; gap: 6px; }
+.pr-from-target { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pr-roadmap-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pr-inline-input { display: inline-flex; align-items: center; gap: 5px; }
+.pr-inline-input input { width: 64px !important; height: 30px !important; padding: 2px 7px !important; font-size: 0.82rem !important; text-align: center; }
+.pr-pace-input { width: 96px !important; height: 30px !important; padding: 2px 8px !important; font-size: 0.82rem !important; text-align: right; }
+
+.pr-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(13, 11, 20, 0.55);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.pr-summary-strip strong { color: var(--text); }
+.pr-summary-strip strong.accent { color: var(--accent); }
+.pr-summary-strip strong.pos { color: var(--ok); }
+.pr-summary-strip strong.neg { color: var(--hp); }
+.pr-summary-strip .sep { opacity: 0.35; }
+
 .hidden { display: none; }

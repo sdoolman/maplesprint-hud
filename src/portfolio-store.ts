@@ -1,3 +1,4 @@
+import { isoDay } from "./constants.js";
 import { loadJson, saveJson } from "./session-model.js";
 import type { MarketPriceEntry } from "./market-source.js";
 import type { ItemRecord, StorageLike } from "./types.js";
@@ -80,7 +81,7 @@ export function inferPortfolioCategory(itemId: number, catalogCat?: string): str
 }
 
 function todayIsoDay(ts = Date.now()): string {
-  return new Date(ts).toISOString().slice(0, 10);
+  return isoDay(ts);
 }
 
 /**

@@ -43,9 +43,12 @@ export interface HudElementMap {
   subTabGuide: HTMLButtonElement;
   subTabBuild: HTMLButtonElement;
   subTabPortfolio: HTMLButtonElement;
+  subTabProgress: HTMLButtonElement;
   viewGuide: HTMLElement;
   viewBuild: HTMLElement;
   viewPortfolio: HTMLElement;
+  viewProgress: HTMLElement;
+  progressRoot: HTMLElement;
 
   // Live HUD
   charLevelBadge: HTMLElement;
