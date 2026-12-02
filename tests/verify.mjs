@@ -26,6 +26,7 @@ import { COZY_ATTRIBUTION, MARKET_SOURCES, getMarketSource, isMarketSourceId, no
 import { categoryIconSvg, iconSvg } from "../web/js/icons.js";
 import { renderItemHistoryExpansionHtml, renderPortfolioAllocationHtml, renderPortfolioTrendSvg } from "../web/js/portfolio-charts.js";
 import { PortfolioStore } from "../web/js/portfolio-store.js";
+import { computePipWindowSize, reorderPipWidgets, sanitizePipLayoutPrefs } from "../web/js/pip.js";
 import { computeExpBetweenLevels, computeLevelingRoadmap, computeLifetimeProgress } from "../web/js/progress-model.js";
 import { renderDailyTrendSvg } from "../web/js/progress-view.js";
 import { SessionModel } from "../web/js/session-model.js";
@@ -1481,4 +1482,38 @@ test("Progress & Leveling Roadmap: lifetime rollups, 14-day trend SVG, exact mul
   assert.equal(roadmap.bands[0].paceIsRecorded, true);
   assert.ok(roadmap.estTotalHours !== null && roadmap.estTotalHours > 0);
   assert.ok(roadmap.projectedNetMesos !== null && roadmap.projectedNetMesos > 0);
+});
+
+test("Disconnect cleanup (closeActiveSegment) and Customizable Mini HUD layout helpers", () => {
+  const storage = createMemoryStorage();
+  const tl = new TimelineStore({ storage });
+  const maps = { 102020300: { name: "Wild Boar Land", street: "Perion", isTown: false } };
+  tl.onMapEnter(102020300, 1, maps, 1_000_000);
+  tl.recordTelemetry(102020300, 1, maps, { exp: 5000, kills: 10 }, 1_010_000);
+  assert.equal(tl.closeActiveSegment(1_015_000), true);
+  assert.equal(tl.closeActiveSegment(1_016_000), false, "closing an already closed segment returns false");
+
+  // Re-entering same map immediately after disconnect must start a fresh segment, not mutate closed one
+  tl.onMapEnter(102020300, 1, maps, 1_020_000);
+  const segCount = tl.compute(1_025_000).blocks.reduce((sum, b) => sum + b.segmentIds.length, 0);
+  assert.equal(segCount, 2);
+
+  // Mini HUD layout sanitization, drag-reorder, and compact window sizing
+  const sanitized = sanitizePipLayoutPrefs({ mode: "ticker", widgets: ["net", "xph", "invalid", "net"] });
+  assert.deepEqual(sanitized, { mode: "ticker", widgets: ["net", "xph"] });
+
+  const reordered = reorderPipWidgets(["xph", "level", "net", "kills"], "kills", "level");
+  assert.deepEqual(reordered, ["xph", "kills", "level", "net"]);
+
+  const tickerClosed = computePipWindowSize({ mode: "ticker", widgets: ["xph", "level", "net"] }, false);
+  const tickerEditing = computePipWindowSize({ mode: "ticker", widgets: ["xph", "level", "net"] }, true);
+  assert.ok(tickerClosed.height < 60, "Ticker mode must stay ultra-slim when not editing");
+  assert.ok(tickerEditing.height > tickerClosed.height + 100, "Editing drawer expands window cleanly");
+
+  const grid2 = computePipWindowSize({ mode: "grid", widgets: ["xph", "level"] }, false);
+  const grid4 = computePipWindowSize({ mode: "grid", widgets: ["xph", "level", "net", "kills"] }, false);
+  assert.ok(grid4.height > grid2.height, "Grid mode auto-fits height to row count");
+
+  const dock = computePipWindowSize({ mode: "vertical", widgets: ["xph", "level", "vitals"] }, false);
+  assert.ok(dock.width < 200, "Vertical side dock stays narrow");
 });

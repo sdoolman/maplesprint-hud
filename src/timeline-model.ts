@@ -40,6 +40,7 @@ export interface TimelineSegment {
   killsByMob: Record<number, MobKillTally>;
   expSamples: ExpRateSample[];
   forcedSplit?: boolean;
+  closed?: boolean;
 }
 
 export interface TimelineEdits {
@@ -520,7 +521,7 @@ export class TimelineStore {
     const isTown = Boolean(maps[mapId]?.isTown);
     const cur = this.segments[this.segments.length - 1];
     const idleCloseMs = this.rules.idleCloseMins * 60_000;
-    if (!cur || cur.mapId !== mapId || ts - cur.endTs >= idleCloseMs) {
+    if (!cur || cur.closed || cur.mapId !== mapId || ts - cur.endTs >= idleCloseMs) {
       return this.createSegment(mapId, channel, isTown, ts);
     }
     if (channel != null) cur.channel = channel;
@@ -590,6 +591,17 @@ export class TimelineStore {
     if (mapId == null) return;
     this.createSegment(mapId, channel, Boolean(maps[mapId]?.isTown), ts, true);
     this.save();
+  }
+
+  /** Cleanly closes & persists the currently active segment on game disconnect so the next login starts fresh. */
+  public closeActiveSegment(ts = Date.now()): boolean {
+    const cur = this.segments[this.segments.length - 1];
+    if (!cur || cur.closed) return false;
+    cur.lastActiveTs = null;
+    cur.endTs = Math.max(cur.endTs, ts);
+    cur.closed = true;
+    this.save();
+    return true;
   }
 
   /** Merges a block with the next non-idle block on the timeline. */

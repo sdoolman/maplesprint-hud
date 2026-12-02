@@ -62,6 +62,7 @@ const HUD_CONFIG = Object.freeze({
   maxFeedItems: 60,
   renderIntervalMs: 1000,
   defaultGuideLevel: 25,
+  disconnectGraceMs: 10_000,
 });
 
 const STORAGE_KEYS = Object.freeze({
@@ -81,6 +82,7 @@ const STORAGE_KEYS = Object.freeze({
   portfolio: "ms_portfolio_v1",
   timeline: "ms_timeline_v1",
   dropHunter: "ms_drop_hunter_v1",
+  pipLayout: "ms_pip_layout_v1",
 });
 
 // --- Strongly-Typed DOM Bindings (zero manual casts) ---
@@ -229,7 +231,12 @@ const sprintStore = new SprintStore({
 const codecLoader = new CodecLoader();
 const feedView = new FeedView(feedEl, feedFiltersEl, HUD_CONFIG.maxFeedItems);
 const toastView = new ToastView(toastContainer);
-const pipOverlay = new PipOverlay(new URL("../css/pip.css?v=20261121i", import.meta.url).href);
+const pipOverlay = new PipOverlay(
+  new URL("../css/pip.css?v=20261202a", import.meta.url).href,
+  undefined,
+  localStorage,
+  STORAGE_KEYS.pipLayout
+);
 
 const db: CatalogData = {
   maps: {},
@@ -304,6 +311,7 @@ async function initCodec(): Promise<void> {
 }
 
 function ingestRawChunk(flow: string, seq: number, b64Data: string): void {
+  cancelDisconnectCleanup();
   if (!codecLoader.state.ready || !b64Data) return;
   const payload = base64ToBytes(b64Data);
   if (payload.length === 0) return;
@@ -324,6 +332,53 @@ function ingestRawChunk(flow: string, seq: number, b64Data: string): void {
 let lastWgHandshake: boolean | null = null;
 let lastWgActiveFlows: number | null = null;
 let latestRelayVersion: string | null = null;
+let disconnectCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelDisconnectCleanup(): void {
+  if (disconnectCleanupTimer !== null) {
+    clearTimeout(disconnectCleanupTimer);
+    disconnectCleanupTimer = null;
+  }
+}
+
+function hasLiveSessionState(): boolean {
+  return state.mapId !== null || state.startTs !== null || state.rawChunksReceived > 0 || state.hp !== null;
+}
+
+function performDisconnectCleanup(): void {
+  disconnectCleanupTimer = null;
+  if (!hasLiveSessionState()) return;
+  const saved = timelineStore.closeActiveSegment();
+  sessionModel.hardReset();
+  codecLoader.reset();
+  feedView.clear();
+  feedView.add(
+    saved
+      ? "Game disconnected — active sprint saved to Timeline & live HUD cleared"
+      : "Game disconnected — live HUD cleared",
+    "general"
+  );
+  if (!viewHistory.classList.contains("hidden")) timelineView.render();
+  if (!viewPlanner.classList.contains("hidden") && !viewProgress.classList.contains("hidden")) {
+    progressView.render();
+  }
+  render();
+}
+
+function scheduleDisconnectCleanup(): void {
+  if (disconnectCleanupTimer !== null || !hasLiveSessionState()) return;
+  disconnectCleanupTimer = setTimeout(performDisconnectCleanup, HUD_CONFIG.disconnectGraceMs);
+}
+
+function handleActiveFlowCount(activeFlows: number | null): void {
+  lastWgActiveFlows = activeFlows;
+  if (activeFlows === null) return;
+  if (activeFlows > 0) {
+    cancelDisconnectCleanup();
+  } else if (activeFlows === 0) {
+    scheduleDisconnectCleanup();
+  }
+}
 
 void fetchLatestRelayVersion().then((info) => {
   if (info?.version) {
@@ -372,7 +427,7 @@ function applyEndpointProbeUI(result: EndpointProbeResult): void {
     const activeFlows = typeof st.active_flows === "number" ? st.active_flows : null;
     const pkts = typeof st.packets_relayed === "number" ? st.packets_relayed : 0;
     lastWgHandshake = hasHandshake;
-    lastWgActiveFlows = activeFlows;
+    handleActiveFlowCount(activeFlows);
 
     if (hasHandshake) {
       const ageLabel = ageSec >= 0 ? `${ageSec}s ago` : "live";
@@ -434,6 +489,7 @@ const endpointClient = new EndpointClient({
     statusDot.textContent = "OFFLINE";
     statusDot.className = "pill offline";
     if (state.mapId === null) mapLine.textContent = "Not connected";
+    scheduleDisconnectCleanup();
   },
   onError(reason) {
     statusDot.textContent = "ERROR";
@@ -841,7 +897,13 @@ function renderChallenges(): void {
   challengesView.render();
 }
 
-function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: MeasuredRates): void {
+function renderActiveSprintAndChallenges(
+  effectiveActiveMs: number,
+  rates: MeasuredRates
+): {
+  bal: ReturnType<SessionModel["getNetBalanceBreakdown"]>;
+  sprintProgress: ReturnType<SprintStore["evaluateAndSync"]>["sprintProgress"];
+} {
   const bal = sessionModel.getNetBalanceBreakdown(marketCatalog.byGameId, db.items);
   const autoSprintsCount = timelineStore.compute().sprints.length;
   const { sprintProgress, sprintJustCompleted, newlyCompletedChallenges } = sprintStore.evaluateAndSync(
@@ -886,6 +948,7 @@ function renderActiveSprintAndChallenges(effectiveActiveMs: number, rates: Measu
     feedView.add(`Challenge Complete: ${ch.title}`, "challenges", true);
   }
   renderChallenges();
+  return { bal, sprintProgress };
 }
 
 function render(): void {
@@ -950,12 +1013,14 @@ function render(): void {
     timelineView.render();
   }
 
-  renderActiveSprintAndChallenges(effectiveActiveMs, {
+  const measuredRates: MeasuredRates = {
     xph: rolling5m > 0 ? rolling5m : xphVal,
     kpm: state.startTs ? (state.kills * 60) / activeSec : 0,
     mph: state.startTs ? ((state.mesos + state.npcLootValue) * 3600) / activeSec : 0,
     dpm: state.startTs ? (state.drops * 60) / activeSec : 0,
-  });
+  };
+  const { bal, sprintProgress } = renderActiveSprintAndChallenges(effectiveActiveMs, measuredRates);
+  const activeGoal = sprintStore.activeSprint;
 
   pipOverlay.update({
     xphVal,
@@ -965,6 +1030,20 @@ function render(): void {
     etaText: prog.etaLabel,
     isGrinding,
     mapName: currentMapName,
+    netMesos: bal.net,
+    mesos: bal.mesos,
+    dropsValue: bal.dropsValue,
+    supplyCost: bal.supplyCost,
+    kpm: measuredRates.kpm ?? 0,
+    kills: state.kills,
+    hp: state.hp,
+    maxHp: state.maxHp,
+    mp: state.mp,
+    maxMp: state.maxMp,
+    activeMs: effectiveActiveMs,
+    goalTitle: activeGoal?.title ?? null,
+    goalPct: sprintProgress?.pct ?? null,
+    goalEta: sprintProgress?.etaLabel ?? null,
   });
 }
 
@@ -1019,6 +1098,12 @@ function handleServerMessage(rawJson: string): void {
   if (msg.type === "endpoint_ready") {
     endpointStatusBadge.textContent = "ONLINE (Connected)";
     endpointStatusBadge.classList.add("online");
+    return;
+  }
+  if (msg.type === "flow_state") {
+    const flows = typeof msg.active_flows === "number" ? msg.active_flows : null;
+    handleActiveFlowCount(flows);
+    render();
     return;
   }
   if (msg.type === "init") {

@@ -371,6 +371,7 @@ export interface InitPayload {
 export type ServerMessage =
   | { type: "raw_chunk"; flow?: string; seq?: number; data?: string }
   | { type: "endpoint_ready" }
+  | { type: "flow_state"; active_flows?: number; ts?: number }
   | { type: "init"; data: InitPayload }
   | { type: "events"; events: TelemetryEvent[] }
   | TelemetryEvent;
@@ -500,6 +501,20 @@ export interface PipSnapshot {
   etaText: string;
   isGrinding: boolean;
   mapName: string;
+  netMesos?: number;
+  mesos?: number;
+  dropsValue?: number;
+  supplyCost?: number;
+  kpm?: number;
+  kills?: number;
+  hp?: number | null;
+  maxHp?: number | null;
+  mp?: number | null;
+  maxMp?: number | null;
+  activeMs?: number;
+  goalTitle?: string | null;
+  goalPct?: number | null;
+  goalEta?: string | null;
 }
 
 // --- Dynamic Codec Boundary Contract ---

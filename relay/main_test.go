@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/websocket"
 	"golang.zx2c4.com/wireguard/conn"
 )
 
@@ -460,5 +461,55 @@ func TestLoopbackBindAndHandshakeParsing(t *testing.T) {
 	var st EndpointStatus
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || !st.WGHandshake || st.WGHandshakeAgeSec != 12 || st.ActiveFlows != 1 {
 		t.Fatalf("expected live wg telemetry in /status, got %s (err=%v)", rec.Body.String(), err)
+	}
+}
+
+func TestRelayBidirectionalHalfCloseTimeoutAndFlowState(t *testing.T) {
+	// Simulate a zombie half-open peer: client side closes immediately (FIN/EOF),
+	// while remote server stays open and never sends FIN. relayBidirectionalWithTimeout
+	// must tear down both sockets promptly instead of hanging forever.
+	aClient, aRelay := net.Pipe()
+	bRelay, bServer := net.Pipe()
+	defer bServer.Close()
+
+	done := make(chan struct{})
+	go func() {
+		relayBidirectionalWithTimeout(context.Background(), aRelay, bRelay, 80*time.Millisecond)
+		close(done)
+	}()
+
+	// Close client side immediately; bServer intentionally stays open without sending FIN.
+	_ = aClient.Close()
+
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("relayBidirectionalWithTimeout hung on half-open zombie peer")
+	}
+
+	// Verify RelayHub.BroadcastFlowState delivers flow_state JSON over WebSocket.
+	hub := NewRelayHub()
+	ts := httptest.NewServer(websocket.Handler(hub.ServeWS))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	wsConn, err := websocket.Dial(wsURL, "", "http://localhost")
+	if err != nil {
+		t.Fatalf("ws dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	var ready map[string]any
+	if err := websocket.JSON.Receive(wsConn, &ready); err != nil {
+		t.Fatalf("read endpoint_ready: %v", err)
+	}
+	hub.BroadcastFlowState(0)
+
+	var flowMsg map[string]any
+	if err := websocket.JSON.Receive(wsConn, &flowMsg); err != nil {
+		t.Fatalf("read flow_state: %v", err)
+	}
+	if flowMsg["type"] != "flow_state" || flowMsg["active_flows"] != float64(0) {
+		t.Fatalf("unexpected flow_state payload: %+v", flowMsg)
 	}
 }

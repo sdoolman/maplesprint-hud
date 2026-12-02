@@ -72,7 +72,7 @@ PersistentKeepalive = 25
 - **⚡ Live HUD:**
   - Real-time **Session `EXP / HR`**, **5-Minute Rolling `EXP / HR`**, **15s Idle Auto-Pause** (`ACTIVE` / `PAUSED`), **Level Progress `%` & `ETA`**, **Kills / Min**, **HP/MP**, **Consumables Spend** (inline custom unit cost editor), and an explicit **3-part Net Balance** (`Mesos +X · Drops +Y · Supplies -Z` with optional Cozy Markets FM pricing).
   - **Inline `🎯 Set Goal` Popover** and top-bar **`✂ Split Sprint`** to cut a clean sprint boundary without losing connection or character state.
-  - **⧉ Mini Overlay:** Pop out an always-on-top Picture-in-Picture mini HUD while grinding.
+  - **⧉ Mini Overlay:** Pop out an always-on-top Picture-in-Picture mini HUD with an inline **`⚙` Customizer** (7 toggleable & drag-reordered tiles + **Slim Ticker**, **Compact Grid**, and **Side Dock** auto-fit layouts).
   - **Live Feed** with category filters (`All`, `EXP`, `Kills`, `Drops`, `Mesos`, `Milestones`).
 
 - **📈 Sprints & Timeline:**
@@ -132,7 +132,7 @@ All HUD source code is strict TypeScript in `src/` (compiled to gitignored `web/
 
 ```bash
 npm install
-npm test          # strict tsc build + 32 Node unit tests
+npm test          # strict tsc build + 33 Node unit tests
 cd relay && go test ./...
 ```
 

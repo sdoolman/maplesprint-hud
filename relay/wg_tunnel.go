@@ -30,14 +30,18 @@ import (
 )
 
 const (
-	wgTunnelMTU          = 1420
-	wgTunnelNICID        = tcpip.NICID(1)
-	wgChannelQueueDepth  = 512
-	maxInFlightTCPConns  = 512
-	tcpOutboundDialGrace = 8 * time.Second
-	wgHandshakeFreshSec  = 180
-	wgServerAddrStr      = "10.66.66.1"
-	wgClientCIDR         = "10.66.66.2/32"
+	wgTunnelMTU            = 1420
+	wgTunnelNICID          = tcpip.NICID(1)
+	wgChannelQueueDepth    = 512
+	maxInFlightTCPConns    = 512
+	tcpOutboundDialGrace   = 8 * time.Second
+	tcpTunnelKeepaliveIdle = 3 * time.Second
+	tcpTunnelKeepaliveIntv = 1 * time.Second
+	tcpTunnelKeepaliveCnt  = 3
+	tcpHalfCloseTimeout    = 5 * time.Second
+	wgHandshakeFreshSec    = 180
+	wgServerAddrStr        = "10.66.66.1"
+	wgClientCIDR           = "10.66.66.2/32"
 )
 
 // wgGameAllowedIPs can be overridden at build time via -ldflags "-X 'main.wgGameAllowedIPs=...'".
@@ -191,6 +195,18 @@ func validateForwardDest(ip netip.Addr, port uint16, wgSubnet netip.Prefix) erro
 	return nil
 }
 
+// configureTunnelKeepalive enables aggressive localhost-only TCP keepalives on the
+// gVisor endpoint so an abruptly disconnected WireGuard peer is detected in ~6s
+// and its outbound remoteConn is torn down promptly (avoiding ghost/zombie sessions).
+func configureTunnelKeepalive(ep tcpip.Endpoint) {
+	ep.SocketOptions().SetKeepAlive(true)
+	idle := tcpip.KeepaliveIdleOption(tcpTunnelKeepaliveIdle)
+	_ = ep.SetSockOpt(&idle)
+	intv := tcpip.KeepaliveIntervalOption(tcpTunnelKeepaliveIntv)
+	_ = ep.SetSockOpt(&intv)
+	_ = ep.SetSockOptInt(tcpip.KeepaliveCountOption, tcpTunnelKeepaliveCnt)
+}
+
 // attachTCPForwarder routes decrypted TCP streams from the WireGuard client out via dialer.
 func attachTCPForwarder(
 	ctx context.Context,
@@ -199,6 +215,7 @@ func attachTCPForwarder(
 	wgSubnet netip.Prefix,
 	sportMin, sportMax int,
 	activeFlows *atomic.Int64,
+	onFlowChange func(int64),
 ) {
 	fwd := tcp.NewForwarder(ipStack, 0, maxInFlightTCPConns, func(req *tcp.ForwarderRequest) {
 		id := req.ID()
@@ -228,14 +245,23 @@ func attachTCPForwarder(
 			req.Complete(true)
 			return
 		}
+		configureTunnelKeepalive(ep)
 		req.Complete(false)
 
 		tunnelConn := gonet.NewTCPConn(&wq, ep)
 		isGamePort := int(id.LocalPort) >= sportMin && int(id.LocalPort) <= sportMax
 		go func() {
 			if isGamePort && activeFlows != nil {
-				activeFlows.Add(1)
-				defer activeFlows.Add(-1)
+				n := activeFlows.Add(1)
+				if onFlowChange != nil {
+					onFlowChange(n)
+				}
+				defer func() {
+					n := activeFlows.Add(-1)
+					if onFlowChange != nil {
+						onFlowChange(n)
+					}
+				}()
 			}
 			relayBidirectional(ctx, tunnelConn, remoteConn)
 		}()
@@ -249,6 +275,10 @@ type closeWriter interface {
 
 // relayBidirectional copies traffic in both directions and cleanly shuts down both connections.
 func relayBidirectional(ctx context.Context, a, b net.Conn) {
+	relayBidirectionalWithTimeout(ctx, a, b, tcpHalfCloseTimeout)
+}
+
+func relayBidirectionalWithTimeout(ctx context.Context, a, b net.Conn, halfCloseTimeout time.Duration) {
 	defer a.Close()
 	defer b.Close()
 
@@ -269,6 +299,9 @@ func relayBidirectional(ctx context.Context, a, b net.Conn) {
 		_, _ = io.Copy(dst, src)
 		if cw, ok := dst.(closeWriter); ok {
 			_ = cw.CloseWrite()
+		}
+		if halfCloseTimeout > 0 {
+			_ = dst.SetReadDeadline(time.Now().Add(halfCloseTimeout))
 		}
 	}
 	go copyHalf(b, a)
@@ -334,7 +367,7 @@ func StartWGRelayEndpoint(ctx context.Context, cfg RelayConfig, outboundIP strin
 	}
 
 	dialer := NewPhysicalNICDialer(outboundIP, tcpOutboundDialGrace)
-	attachTCPForwarder(ctx, stackTUN.Stack(), dialer, wgSubnet, sportMin, sportMax, &endpoint.activeFlows)
+	attachTCPForwarder(ctx, stackTUN.Stack(), dialer, wgSubnet, sportMin, sportMax, &endpoint.activeFlows, hub.BroadcastFlowState)
 
 	listenAP, err := netip.ParseAddrPort(cfg.ListenUDP)
 	if err != nil {

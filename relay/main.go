@@ -259,16 +259,27 @@ func NewRelayHub() *RelayHub {
 func (h *RelayHub) Broadcast(c RawChunk) {
 	h.packetsRelayed.Add(1)
 	h.lastPacketTs.Store(time.Now().UnixMilli())
+	h.BroadcastJSON(c)
+}
 
+func (h *RelayHub) BroadcastJSON(payload any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ws := range h.clients {
 		_ = ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-		if err := websocket.JSON.Send(ws, c); err != nil {
+		if err := websocket.JSON.Send(ws, payload); err != nil {
 			_ = ws.Close()
 			delete(h.clients, ws)
 		}
 	}
+}
+
+func (h *RelayHub) BroadcastFlowState(activeFlows int64) {
+	h.BroadcastJSON(map[string]any{
+		"type":         "flow_state",
+		"active_flows": activeFlows,
+		"ts":           time.Now().UnixMilli(),
+	})
 }
 
 func (h *RelayHub) ClientCount() int {
